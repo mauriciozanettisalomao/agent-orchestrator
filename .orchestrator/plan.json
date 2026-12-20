@@ -1,0 +1,18 @@
+{
+  "tasks": [
+    {"id": "0.1", "title": "Domain, typed errors, ports", "spec": ".orchestrator/specs/0.1.md", "depends_on": [], "checks": ["go"]},
+    {"id": "0.2", "title": "Driven adapters", "spec": ".orchestrator/specs/0.2.md", "depends_on": ["0.1"], "checks": ["go"]},
+    {"id": "0.3a", "title": "Services and in-memory fakes", "spec": ".orchestrator/specs/0.3a.md", "depends_on": ["0.2"], "checks": ["go"]},
+    {"id": "0.3b", "title": "Runner tests on fakes", "spec": ".orchestrator/specs/0.3b.md", "depends_on": ["0.3a"], "checks": ["go"]},
+    {"id": "0.4", "title": "CLI adapter and layout docs", "spec": ".orchestrator/specs/0.4.md", "depends_on": ["0.3b"], "checks": ["go"]},
+    {"id": "1.1", "title": "Current step, lock holder, command log", "spec": ".orchestrator/specs/1.1.md", "depends_on": ["0.4"], "checks": ["go"]},
+    {"id": "1.2", "title": "Usage capture and orchestrator usage", "spec": ".orchestrator/specs/1.2.md", "depends_on": ["1.1"], "checks": ["go"]},
+    {"id": "1.3", "title": "Read model (BoardReader)", "spec": ".orchestrator/specs/1.3.md", "depends_on": ["1.2"], "checks": ["go"]},
+    {"id": "1.4", "title": "UI skeleton and overview", "spec": ".orchestrator/specs/1.4.md", "depends_on": ["1.3"], "checks": ["go"]},
+    {"id": "1.5a", "title": "Markdown renderer", "spec": ".orchestrator/specs/1.5a.md", "depends_on": ["1.4"], "checks": ["go"]},
+    {"id": "1.5b", "title": "Documents: SDD, split, slice pages", "spec": ".orchestrator/specs/1.5b.md", "depends_on": ["1.5a"], "checks": ["go"]},
+    {"id": "1.6", "title": "Logs and live tail", "spec": ".orchestrator/specs/1.6.md", "depends_on": ["1.5b"], "checks": ["go"]},
+    {"id": "1.7", "title": "Actions and jobs", "spec": ".orchestrator/specs/1.7.md", "depends_on": ["1.6"], "checks": ["go"]},
+    {"id": "1.8", "title": "Usage page", "spec": ".orchestrator/specs/1.8.md", "depends_on": ["1.7"], "checks": ["go"]}
+  ]
+}
