@@ -1,0 +1,97 @@
+# agent-orchestrator
+
+Turns a plan of slices into pull requests, one slice at a time. `split` drafts the plan from a design document, or you write it by hand. Claude Code (`claude -p`) writes the code; you review and merge every pull request yourself.
+
+It works with any language: the checks it runs and the tools the agent may use come from `.orchestrator/config.json`, which `init` fills from a preset (`go`, `node`, `python`, or `none`).
+
+It uses only the Go standard library and calls `git` and `claude` as programs. It talks to GitHub through its REST API.
+
+## Flow
+
+```
+init ─► split ─► (you review, commit, push .orchestrator/) ─► run ─► run ─► run …
+init ─► (you write plan.json and specs/, commit, push)     ─► run ─► run ─► run …
+```
+
+Each `run` does **one** thing, then exits. You can run it by hand or from cron:
+
+1. Record pull requests that were merged (which unblocks the slices that depend on them) or closed.
+2. Resume a slice that an interrupted run left half done.
+3. Otherwise, address new review feedback on one open pull request.
+4. Otherwise, implement the next ready slice and open its pull request.
+
+A slice starts only after **all its dependencies are merged**. Branches are never stacked.
+
+```
+pending → implementing → pr_open ⇄ revising
+                │            └──→ merged
+                └──→ needs_human ──retry──→ pending | pr_open
+needs_human | pr_open ──reset──→ pending   (worktree, branch and PR dropped)
+```
+
+`retry` resumes from where the slice stopped. `reset` starts it over from the base branch: use it after rewriting a slice's spec, or after closing its pull request without merging. It deletes the worktree and the local branch, forgets the pull request and keeps the cost. It does not touch GitHub: close the pull request there first; the remote branch stays.
+
+For each slice, the agent works in its own git worktree (`.orchestrator/worktrees/<id>`). After the agent, the orchestrator runs the slice's checks itself. If they fail, it sends the output back into the same Claude session, up to `max_attempts` times. Only after they pass does it commit, push and open the pull request.
+
+If the agent writes nothing for `agent.idle_timeout_minutes` (default 15), the orchestrator treats it as hung: it stops it and resumes the same session as the next attempt. `agent.timeout_minutes` (default 60) caps a whole attempt.
+
+If Claude's usage limit is reached, the run stops without using up an attempt and prints when the limit resets. The slice keeps its status and session, so running again after the reset resumes it; no `retry` is needed.
+
+## Files in the target repository
+
+| File | Owner | Committed |
+|---|---|---|
+| `.orchestrator/config.json` | you | yes |
+| `.orchestrator/split-notes.md` | you (optional) | yes |
+| `.orchestrator/plan.json`, `specs/*.md` | drafted by `split`, edited by you | yes, before `run` |
+| `.orchestrator/state.json`, `logs/`, `worktrees/`, `run.lock` | orchestrator | no (gitignored) |
+
+`plan.json` refers to checks only **by name**. The commands are in `config.json`, so a drafted plan cannot add commands of its own.
+
+## Presets
+
+`init -preset` writes the checks, the extra tools the agent may run, and `agent.tool_hints` (lines added to the agent's rules, such as how to read a dependency's API) for one language. Edit `config.json` afterwards to fit the repository.
+
+| Preset | Check | Extra tools | Tool hint |
+|---|---|---|---|
+| `go` | `go`: `go build ./...`, `go vet ./...`, `go test ./...` | `go build`, `go test`, `go vet`, `go mod tidy`, `go get`, `gofmt`, `go version`, `go env`, `go doc` | `go doc` for a dependency's API |
+| `node` | `node`: `npm ci`, `npm run build --if-present`, `npm test` | `npm ci`, `npm install`, `npm run`, `npm test`, `node --version`, `npm --version` | read `node_modules/<package>/` |
+| `python` | `python`: `python -m pytest` | `python -m pytest`, `python -m pydoc`, `python --version` | `python -m pydoc` |
+| `none` | none: write your own before the first `run` | none | none |
+
+Every preset allows `Read`, `Glob`, `Grep`, `Edit`, `Write`, `git status`, `git diff`, `git log`, `ls` and `mkdir`. The `python` preset installs nothing: add the install step your project uses (for example `python -m pip install -e .`) to the check.
+
+## Without a design document
+
+`sdd` is optional: only `split` needs it. For a single change or a small set of tasks, write `.orchestrator/plan.json` and one spec per slice yourself:
+
+```json
+{"tasks": [{"id": "fix-retry", "title": "Retry uploads on 503", "spec": ".orchestrator/specs/fix-retry.md", "depends_on": [], "checks": ["node"]}]}
+```
+
+The spec is the agent's whole brief, so write it as you would a ticket: context, scope, what is out of scope, acceptance criteria. Commit and push both, then `run`.
+
+## Usage
+
+```sh
+go build -o bin/orchestrator ./cmd/orchestrator
+
+orchestrator init  -repo ../my-service -github owner/my-service -preset go -sdd design.md -reviewers your-login
+orchestrator split -repo ../my-service          # drafts plan.json + specs; review them
+orchestrator run   -repo ../my-service          # needs ORCHESTRATOR_GITHUB_TOKEN
+orchestrator status -repo ../my-service
+orchestrator retry -repo ../my-service 0.1a
+orchestrator reset -repo ../my-service 1.2
+```
+
+## Reviewing
+
+To get changes, leave a review **from a login in `reviewers`**. A comment-type review or inline comments are enough. GitHub won't let you "Request changes" on a pull request opened with your own token, so a comment-type review is what triggers a revision. The next `run` gives that review to the agent, pushes the fix, and replies with a comment. Comments from anyone else are ignored, because they could carry prompt injection. Approving does nothing; **merging** is the signal that a slice is done.
+
+## Security
+
+- **GitHub token**: a fine-grained token on the one repository with *Pull requests: read and write* and *Contents: read-only*. GitHub has to read both branches to open a pull request; without *Contents: read* it answers `422 not all refs are readable`. The token never needs *Contents: write*: pushes use your own git credentials (SSH or credential helper). The token is removed from the environment of the agent and the checks, and it never goes into logs or state.
+- **Agent permissions**: `--permission-mode dontAsk` with the `allowed_tools` allowlist. Anything else is denied, and denials are logged. `split` can only write under `.orchestrator/`.
+- **Protected paths**: the orchestrator refuses to push a change under `protected_paths` (default `.orchestrator/`).
+- **Trade-off**: the checks run code the agent wrote (`go test`, `docker build`), as your user, on your machine. The tool allowlist does not change that. For stronger isolation, run the orchestrator in a container or VM that has only the repository and the Claude credentials.
+- `split` and `run` assume the repository is trusted: `claude -p` skips the workspace trust dialog.

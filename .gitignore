@@ -1,0 +1,6 @@
+bin/
+# agent-orchestrator
+.orchestrator/state.json
+.orchestrator/run.lock
+.orchestrator/worktrees/
+.orchestrator/logs/

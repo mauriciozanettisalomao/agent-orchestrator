@@ -1,0 +1,56 @@
+{
+  "github_repo": "mauriciozanettisalomao/agent-orchestrator",
+  "remote": "origin",
+  "base_branch": "main",
+  "sdd": "docs/ui-sdd.md",
+  "reviewers": [
+    "mauriciozanettisalomao"
+  ],
+  "checks": {
+    "go": [
+      "go build ./...",
+      "go vet ./...",
+      "test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; }",
+      "go test ./..."
+    ]
+  },
+  "check_timeout_minutes": 15,
+  "preflight": null,
+  "max_attempts": 3,
+  "max_open_prs": 1,
+  "draft_prs": false,
+  "protected_paths": [
+    ".orchestrator/"
+  ],
+  "agent": {
+    "binary": "claude",
+    "model": "claude-opus-5-5",
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go mod tidy:*)",
+      "Bash(go get:*)",
+      "Bash(gofmt:*)",
+      "Bash(go version:*)",
+      "Bash(go env:*)",
+      "Bash(go doc:*)"
+    ],
+    "tool_hints": [
+      "For a dependency's API, run go doc (e.g. go doc github.com/jackc/pgx/v5/pgtype Int8)."
+    ],
+    "max_budget_usd": 10,
+    "timeout_minutes": 60,
+    "idle_timeout_minutes": 15
+  }
+}
