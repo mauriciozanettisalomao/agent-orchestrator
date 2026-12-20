@@ -40,7 +40,6 @@
       "Bash(go test:*)",
       "Bash(go vet:*)",
       "Bash(go mod tidy:*)",
-      "Bash(go get:*)",
       "Bash(gofmt:*)",
       "Bash(go version:*)",
       "Bash(go env:*)",

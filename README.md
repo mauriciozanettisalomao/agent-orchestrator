@@ -6,11 +6,26 @@ It works with any language: the checks it runs and the tools the agent may use c
 
 It uses only the Go standard library and calls `git` and `claude` as programs. It talks to GitHub through its REST API.
 
+## Why
+
+A tool made for one way of working, not a general agent platform:
+
+- **Many tasks, one reviewer.** A design becomes a plan of slices. The agent works them one at a time, one pull request each, and you review and merge every one. Nothing else.
+- **Few dependencies, so security is predictable.** No third-party Go modules: `go.mod` has no `require` lines, so you are not chasing CVEs in transitive dependencies. The trusted surface is the Go standard library plus the `git` and `claude` programs already on your machine.
+- **Small enough to read**, because it runs code an agent wrote, with your credentials.
+
+The reasoning and the dependency policy are in [docs/ui-sdd.md](docs/ui-sdd.md) ("Why this exists", §1.3).
+
 ## Flow
 
-```
-init ─► split ─► (you review, commit, push .orchestrator/) ─► run ─► run ─► run …
-init ─► (you write plan.json and specs/, commit, push)     ─► run ─► run ─► run …
+```mermaid
+flowchart LR
+  init --> split["split (drafts plan.json + specs)"]
+  init --> hand["you write plan.json + specs"]
+  split --> review["you review, commit, push .orchestrator/"]
+  hand --> review
+  review --> run["run"]
+  run -- "one unit of work per call" --> run
 ```
 
 Each `run` does **one** thing, then exits. You can run it by hand or from cron:
@@ -22,11 +37,23 @@ Each `run` does **one** thing, then exits. You can run it by hand or from cron:
 
 A slice starts only after **all its dependencies are merged**. Branches are never stacked.
 
-```
-pending → implementing → pr_open ⇄ revising
-                │            └──→ merged
-                └──→ needs_human ──retry──→ pending | pr_open
-needs_human | pr_open ──reset──→ pending   (worktree, branch and PR dropped)
+```mermaid
+stateDiagram-v2
+  [*] --> pending
+  pending --> implementing
+  implementing --> pr_open
+  implementing --> needs_human
+  pr_open --> revising: new review from a reviewer
+  revising --> pr_open
+  revising --> needs_human
+  pr_open --> merged
+  pr_open --> needs_human: closed without merging
+  needs_human --> pending: retry (no PR)
+  needs_human --> pr_open: retry (has PR)
+  needs_human --> merged
+  needs_human --> pending: reset
+  pr_open --> pending: reset (worktree, branch and PR dropped)
+  merged --> [*]
 ```
 
 `retry` resumes from where the slice stopped. `reset` starts it over from the base branch: use it after rewriting a slice's spec, or after closing its pull request without merging. It deletes the worktree and the local branch, forgets the pull request and keeps the cost. It does not touch GitHub: close the pull request there first; the remote branch stays.
