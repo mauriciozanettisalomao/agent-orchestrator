@@ -122,3 +122,10 @@ To get changes, leave a review **from a login in `reviewers`**. A comment-type r
 - **Protected paths**: the orchestrator refuses to push a change under `protected_paths` (default `.orchestrator/`).
 - **Trade-off**: the checks run code the agent wrote (`go test`, `docker build`), as your user, on your machine. The tool allowlist does not change that. For stronger isolation, run the orchestrator in a container or VM that has only the repository and the Claude credentials.
 - `split` and `run` assume the repository is trusted: `claude -p` skips the workspace trust dialog.
+
+## Code
+
+The code is moving to a hexagonal layout (see `docs/ui-sdd.md` §3; a full "Layout" section comes with that work):
+
+- `internal/core/` is the core: `domain` (slices, state machine, plan, config, review feedback; no I/O, no JSON tags), `port/in` (one interface per use case) and `port/out` (what the core needs from files, git, GitHub, the agent and the check commands). It imports only the standard library and `pkg/apperrors`; `internal/archtest` enforces that, and that `go.mod` has no `require` line.
+- `pkg/apperrors` holds the typed errors callers tell apart with `errors.As` (usage limit, lock held, invalid transition, not found, invalid plan). Their texts are the ones the CLI has always printed.

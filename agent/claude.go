@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
 )
 
 type Claude struct {
@@ -28,33 +30,6 @@ type Claude struct {
 	// Env is the whole environment of the claude process. Callers remove
 	// secrets (such as the GitHub token) before setting it.
 	Env []string
-}
-
-type Request struct {
-	Dir    string
-	Prompt string
-	// ResumeSession, when set, continues that conversation, so the agent
-	// keeps the context of its earlier attempt.
-	ResumeSession string
-	// Transcript, when set, receives every stream-json event as it arrives,
-	// so a long run can be followed with tail -f.
-	Transcript io.Writer
-	// OnToolUse, when set, is called for every tool call the agent makes.
-	OnToolUse func(tool, detail string)
-	// OnSession, when set, is called as soon as the session ID is known (the
-	// first event), so the caller can persist it before the run ends.
-	OnSession func(id string)
-}
-
-type Result struct {
-	Text      string
-	SessionID string
-	CostUSD   float64
-	Turns     int
-	Subtype   string
-	// DeniedTools names the tools the agent tried outside its allowlist. A
-	// recurring entry means the allowlist is too tight, or the agent is wandering.
-	DeniedTools []string
 }
 
 // event is one stream-json line. Only the fields used here are decoded.
@@ -81,9 +56,10 @@ type event struct {
 }
 
 // Run sends req.Prompt to claude in req.Dir and waits for the result. When
-// claude fails after starting a session, the Result still carries the
-// SessionID, so the caller can resume it.
-func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
+// claude fails after starting a session, the result still carries the
+// SessionID, so the caller can resume it. req.Transcript receives every
+// stream-json line.
+func (c Claude) Run(ctx context.Context, req domain.CodeRequest) (domain.CodeResult, error) {
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
@@ -124,16 +100,16 @@ func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return Result{}, err
+		return domain.CodeResult{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return Result{}, fmt.Errorf("start claude: %w", err)
+		return domain.CodeResult{}, fmt.Errorf("start claude: %w", err)
 	}
 	// Once stopped (idle, timeout or interrupt), unblock the read loop even if a
 	// child of claude still holds its stdout open.
 	context.AfterFunc(ctx, func() { stdout.Close() })
 
-	var res Result
+	var res domain.CodeResult
 	var final *event
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	for {
@@ -189,7 +165,7 @@ func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
 		res.DeniedTools = append(res.DeniedTools, d.ToolName)
 	}
 	if final.IsError && isUsageLimit(final.APIErrorStatus, final.Result) {
-		return res, &UsageLimitError{Message: strings.TrimSpace(final.Result)}
+		return res, &apperrors.UsageLimitError{Message: strings.TrimSpace(final.Result)}
 	}
 	if waitErr != nil || final.IsError {
 		return res, fmt.Errorf("claude finished with %q (exit: %v): %s", final.Subtype, waitErr, tail(final.Result, 2000))
@@ -198,16 +174,6 @@ func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
 }
 
 var errIdle = errors.New("claude idle")
-
-// UsageLimitError means the account's usage limit is reached. Retrying before
-// it resets fails the same way, so callers should stop instead of retrying.
-type UsageLimitError struct {
-	Message string // claude's own text, which says when the limit resets
-}
-
-func (e *UsageLimitError) Error() string {
-	return "claude usage limit reached: " + e.Message
-}
 
 // isUsageLimit recognizes claude's usage-limit result: an API 429, or its
 // text, e.g. "You've hit your limit · resets 11:50pm (America/Sao_Paulo)" or

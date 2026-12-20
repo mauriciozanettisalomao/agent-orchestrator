@@ -12,10 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mauriciozanettisalomao/agent-orchestrator/agent"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/git"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/store"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/task"
 )
 
 // splitTools lets the planner read the repository and write only under .orchestrator/.
@@ -52,7 +51,7 @@ func Split(ctx context.Context, root string, force bool, out io.Writer, log *slo
 		return err
 	}
 
-	req := agent.Request{
+	req := domain.CodeRequest{
 		Dir:       root,
 		Prompt:    splitPrompt(cfg, string(notes)),
 		OnToolUse: func(tool, detail string) { log.Info("tool", "name", tool, "detail", detail) },
@@ -84,7 +83,7 @@ func Split(ctx context.Context, root string, force bool, out io.Writer, log *slo
 		}
 	}
 
-	plan, err := task.LoadPlan(ws.PlanPath())
+	plan, err := loadPlan(ws.PlanPath())
 	if err != nil {
 		return err
 	}

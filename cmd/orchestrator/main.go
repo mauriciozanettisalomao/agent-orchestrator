@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/in"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/orchestrator"
 )
 
@@ -48,7 +50,7 @@ func run(command string, args []string) error {
 	repo := fs.String("repo", ".", "path to the target repository")
 	ghRepo := fs.String("github", "", "init: GitHub repository, owner/name")
 	sdd := fs.String("sdd", "", "init: design document, relative to the repository (optional: only split needs it)")
-	preset := fs.String("preset", "", "init: checks and tools for the repository's language: "+strings.Join(orchestrator.PresetNames(), ", "))
+	preset := fs.String("preset", "", "init: checks and tools for the repository's language: "+strings.Join(domain.PresetNames(), ", "))
 	reviewers := fs.String("reviewers", "", "init: comma-separated GitHub logins whose reviews the agent acts on")
 	force := fs.Bool("force", false, "split: replace an existing plan")
 	positional, err := parseInterspersed(fs, args)
@@ -66,7 +68,7 @@ func run(command string, args []string) error {
 
 	switch command {
 	case "init":
-		if err := orchestrator.Init(root, orchestrator.InitOptions{
+		if err := orchestrator.Init(root, in.InitOptions{
 			GitHubRepo: *ghRepo,
 			SDD:        *sdd,
 			Reviewers:  splitList(*reviewers),

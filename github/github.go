@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 )
 
 type Client struct {
@@ -46,36 +48,40 @@ func New(fullName, token string) (Client, error) {
 	}, nil
 }
 
-type PR struct {
+// The JSON shapes of the GitHub API. They stay in this package; the rest of
+// the code sees the domain types.
+type prJSON struct {
 	Number   int        `json:"number"`
 	HTMLURL  string     `json:"html_url"`
 	State    string     `json:"state"` // open or closed
 	MergedAt *time.Time `json:"merged_at"`
 }
 
-func (p PR) Merged() bool { return p.MergedAt != nil }
+func (p prJSON) domain() domain.PullRequest {
+	return domain.PullRequest{Number: p.Number, URL: p.HTMLURL, State: p.State, Merged: p.MergedAt != nil}
+}
 
-type User struct {
+type userJSON struct {
 	Login string `json:"login"`
 }
 
-type Review struct {
-	ID    int64  `json:"id"`
-	State string `json:"state"` // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING
-	Body  string `json:"body"`
-	User  User   `json:"user"`
+type reviewJSON struct {
+	ID    int64    `json:"id"`
+	State string   `json:"state"` // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING
+	Body  string   `json:"body"`
+	User  userJSON `json:"user"`
 }
 
-type ReviewComment struct {
-	ID       int64  `json:"id"`
-	ReviewID int64  `json:"pull_request_review_id"`
-	Path     string `json:"path"`
-	Line     *int   `json:"line"`
-	Body     string `json:"body"`
-	User     User   `json:"user"`
+type reviewCommentJSON struct {
+	ID       int64    `json:"id"`
+	ReviewID int64    `json:"pull_request_review_id"`
+	Path     string   `json:"path"`
+	Line     *int     `json:"line"`
+	Body     string   `json:"body"`
+	User     userJSON `json:"user"`
 }
 
-type NewPR struct {
+type newPRJSON struct {
 	Title string `json:"title"`
 	Head  string `json:"head"`
 	Base  string `json:"base"`
@@ -87,36 +93,55 @@ func (c Client) repoPath(suffix string) string {
 	return "/repos/" + c.Owner + "/" + c.Repo + suffix
 }
 
-func (c Client) FindOpenPR(ctx context.Context, branch string) (PR, bool, error) {
+func (c Client) FindOpenPR(ctx context.Context, branch string) (domain.PullRequest, bool, error) {
 	q := url.Values{"head": {c.Owner + ":" + branch}, "state": {"open"}}
-	var prs []PR
+	var prs []prJSON
 	if err := c.do(ctx, http.MethodGet, c.repoPath("/pulls"), q, nil, &prs); err != nil {
-		return PR{}, false, err
+		return domain.PullRequest{}, false, err
 	}
 	if len(prs) == 0 {
-		return PR{}, false, nil
+		return domain.PullRequest{}, false, nil
 	}
-	return prs[0], true, nil
+	return prs[0].domain(), true, nil
 }
 
-func (c Client) CreatePR(ctx context.Context, pr NewPR) (PR, error) {
-	var out PR
-	err := c.do(ctx, http.MethodPost, c.repoPath("/pulls"), nil, pr, &out)
-	return out, err
+func (c Client) CreatePR(ctx context.Context, pr domain.NewPullRequest) (domain.PullRequest, error) {
+	body := newPRJSON{Title: pr.Title, Head: pr.Head, Base: pr.Base, Body: pr.Body, Draft: pr.Draft}
+	var out prJSON
+	err := c.do(ctx, http.MethodPost, c.repoPath("/pulls"), nil, body, &out)
+	return out.domain(), err
 }
 
-func (c Client) GetPR(ctx context.Context, number int) (PR, error) {
-	var out PR
+func (c Client) GetPR(ctx context.Context, number int) (domain.PullRequest, error) {
+	var out prJSON
 	err := c.do(ctx, http.MethodGet, c.repoPath("/pulls/"+strconv.Itoa(number)), nil, nil, &out)
-	return out, err
+	return out.domain(), err
 }
 
-func (c Client) ListReviews(ctx context.Context, number int) ([]Review, error) {
-	return list[Review](ctx, c, c.repoPath("/pulls/"+strconv.Itoa(number)+"/reviews"))
+func (c Client) ListReviews(ctx context.Context, number int) ([]domain.Review, error) {
+	all, err := list[reviewJSON](ctx, c, c.repoPath("/pulls/"+strconv.Itoa(number)+"/reviews"))
+	if err != nil {
+		return nil, err
+	}
+	reviews := make([]domain.Review, 0, len(all))
+	for _, r := range all {
+		reviews = append(reviews, domain.Review{ID: r.ID, State: r.State, Body: r.Body, Author: r.User.Login})
+	}
+	return reviews, nil
 }
 
-func (c Client) ListReviewComments(ctx context.Context, number int) ([]ReviewComment, error) {
-	return list[ReviewComment](ctx, c, c.repoPath("/pulls/"+strconv.Itoa(number)+"/comments"))
+func (c Client) ListReviewComments(ctx context.Context, number int) ([]domain.ReviewComment, error) {
+	all, err := list[reviewCommentJSON](ctx, c, c.repoPath("/pulls/"+strconv.Itoa(number)+"/comments"))
+	if err != nil {
+		return nil, err
+	}
+	comments := make([]domain.ReviewComment, 0, len(all))
+	for _, rc := range all {
+		comments = append(comments, domain.ReviewComment{
+			ID: rc.ID, ReviewID: rc.ReviewID, Path: rc.Path, Line: rc.Line, Body: rc.Body, Author: rc.User.Login,
+		})
+	}
+	return comments, nil
 }
 
 func (c Client) Comment(ctx context.Context, number int, body string) error {

@@ -15,15 +15,16 @@ import (
 	"github.com/mauriciozanettisalomao/agent-orchestrator/agent"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/git"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/github"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/store"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/task"
 )
 
 type runner struct {
 	ws     Workspace
-	cfg    Config
-	plan   task.Plan
-	states map[string]*task.State
+	cfg    domain.Config
+	plan   domain.Plan
+	states map[string]*domain.State
 	git    git.Repo
 	gh     github.Client
 	agent  agent.Claude
@@ -53,7 +54,7 @@ func Run(ctx context.Context, root, token string, log *slog.Logger) error {
 	if err := preflight(ctx, root, cfg); err != nil {
 		return err
 	}
-	plan, err := task.LoadPlan(ws.PlanPath())
+	plan, err := loadPlan(ws.PlanPath())
 	if err != nil {
 		return fmt.Errorf("load plan (run `orchestrator split` first?): %w", err)
 	}
@@ -78,7 +79,7 @@ func Run(ctx context.Context, root, token string, log *slog.Logger) error {
 	return r.run(ctx)
 }
 
-func newAgent(cfg Config, tools []string) agent.Claude {
+func newAgent(cfg domain.Config, tools []string) agent.Claude {
 	return agent.Claude{
 		Binary:       cfg.Agent.Binary,
 		Model:        cfg.Agent.Model,
@@ -100,10 +101,10 @@ func (r *runner) run(ctx context.Context) error {
 
 	for _, spec := range r.plan.Tasks {
 		switch r.state(spec.ID).Status {
-		case task.StatusImplementing:
+		case domain.StatusImplementing:
 			r.log.Info("resuming interrupted implementation", "task", spec.ID)
 			return r.implement(ctx, spec)
-		case task.StatusRevising:
+		case domain.StatusRevising:
 			r.log.Info("resuming interrupted revision", "task", spec.ID)
 			return r.revise(ctx, spec)
 		}
@@ -112,7 +113,7 @@ func (r *runner) run(ctx context.Context) error {
 	open := 0
 	for _, spec := range r.plan.Tasks {
 		st := r.state(spec.ID)
-		if st.Status != task.StatusPROpen {
+		if st.Status != domain.StatusPROpen {
 			continue
 		}
 		open++
@@ -124,7 +125,7 @@ func (r *runner) run(ctx context.Context) error {
 			st.PendingReviewIDs = fb.IDs()
 			st.Attempts = 0
 			st.SessionID = ""
-			if err := st.MoveTo(task.StatusRevising, time.Now()); err != nil {
+			if err := st.MoveTo(domain.StatusRevising, time.Now()); err != nil {
 				return err
 			}
 			if err := r.save(); err != nil {
@@ -151,7 +152,7 @@ func (r *runner) run(ctx context.Context) error {
 func (r *runner) reconcile(ctx context.Context) error {
 	for _, spec := range r.plan.Tasks {
 		st := r.states[spec.ID]
-		if st == nil || st.PRNumber == 0 || (st.Status != task.StatusPROpen && st.Status != task.StatusNeedsHuman) {
+		if st == nil || st.PRNumber == 0 || (st.Status != domain.StatusPROpen && st.Status != domain.StatusNeedsHuman) {
 			continue
 		}
 		pr, err := r.gh.GetPR(ctx, st.PRNumber)
@@ -159,8 +160,8 @@ func (r *runner) reconcile(ctx context.Context) error {
 			return err
 		}
 		switch {
-		case pr.Merged():
-			if err := st.MoveTo(task.StatusMerged, time.Now()); err != nil {
+		case pr.Merged:
+			if err := st.MoveTo(domain.StatusMerged, time.Now()); err != nil {
 				return err
 			}
 			st.LastError = ""
@@ -171,7 +172,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			if err := r.git.RemoveWorktree(ctx, r.ws.WorktreePath(spec.ID)); err != nil {
 				r.log.Warn("could not remove worktree", "task", spec.ID, "err", err)
 			}
-		case pr.State == "closed" && st.Status == task.StatusPROpen:
+		case pr.State == "closed" && st.Status == domain.StatusPROpen:
 			if err := st.Fail("pull request closed without merging: reopen it and run retry, or edit the plan", time.Now()); err != nil {
 				return err
 			}
@@ -184,14 +185,14 @@ func (r *runner) reconcile(ctx context.Context) error {
 	return nil
 }
 
-func (r *runner) implement(ctx context.Context, spec task.Spec) error {
+func (r *runner) implement(ctx context.Context, spec domain.Spec) error {
 	st := r.state(spec.ID)
-	if st.Status == task.StatusPending {
-		st.Branch = task.BranchName(spec)
+	if st.Status == domain.StatusPending {
+		st.Branch = domain.BranchName(spec)
 		st.Attempts = 0
 		st.SessionID = ""
 		st.AgentReply = ""
-		if err := st.MoveTo(task.StatusImplementing, time.Now()); err != nil {
+		if err := st.MoveTo(domain.StatusImplementing, time.Now()); err != nil {
 			return err
 		}
 		if err := r.save(); err != nil {
@@ -226,7 +227,7 @@ func (r *runner) implement(ctx context.Context, spec task.Spec) error {
 		return err // transient; the task stays implementing and the next run retries
 	}
 	if !found {
-		pr, err = r.gh.CreatePR(ctx, github.NewPR{
+		pr, err = r.gh.CreatePR(ctx, domain.NewPullRequest{
 			Title: fmt.Sprintf("[%s] %s", spec.ID, spec.Title),
 			Head:  st.Branch,
 			Base:  r.cfg.BaseBranch,
@@ -237,19 +238,19 @@ func (r *runner) implement(ctx context.Context, spec task.Spec) error {
 			return err
 		}
 	}
-	st.PRNumber, st.PRURL = pr.Number, pr.HTMLURL
+	st.PRNumber, st.PRURL = pr.Number, pr.URL
 	st.AgentReply = ""
-	if err := st.MoveTo(task.StatusPROpen, time.Now()); err != nil {
+	if err := st.MoveTo(domain.StatusPROpen, time.Now()); err != nil {
 		return err
 	}
 	if err := r.save(); err != nil {
 		return err
 	}
-	log.Info("pull request ready for review", "pr", pr.HTMLURL, "cost_usd", fmt.Sprintf("%.2f", st.CostUSD))
+	log.Info("pull request ready for review", "pr", pr.URL, "cost_usd", fmt.Sprintf("%.2f", st.CostUSD))
 	return nil
 }
 
-func (r *runner) revise(ctx context.Context, spec task.Spec) error {
+func (r *runner) revise(ctx context.Context, spec domain.Spec) error {
 	st := r.state(spec.ID)
 	log := r.log.With("task", spec.ID, "pr", st.PRURL)
 	fb, err := r.fetchFeedback(ctx, st, func(id int64) bool { return slices.Contains(st.PendingReviewIDs, id) })
@@ -258,7 +259,7 @@ func (r *runner) revise(ctx context.Context, spec task.Spec) error {
 	}
 	if len(fb.Reviews) == 0 { // the reviews were deleted or dismissed meanwhile
 		st.PendingReviewIDs = nil
-		if err := st.MoveTo(task.StatusPROpen, time.Now()); err != nil {
+		if err := st.MoveTo(domain.StatusPROpen, time.Now()); err != nil {
 			return err
 		}
 		return r.save()
@@ -291,7 +292,7 @@ func (r *runner) revise(ctx context.Context, spec task.Spec) error {
 	st.HandledReviewIDs = append(st.HandledReviewIDs, st.PendingReviewIDs...)
 	st.PendingReviewIDs = nil
 	st.AgentReply = ""
-	if err := st.MoveTo(task.StatusPROpen, time.Now()); err != nil {
+	if err := st.MoveTo(domain.StatusPROpen, time.Now()); err != nil {
 		return err
 	}
 	if err := r.save(); err != nil {
@@ -309,7 +310,7 @@ const (
 // greenReply returns the agent's reply for a phase whose checks passed. It
 // runs the agent only if no earlier run got that far: after the checks pass
 // the reply is saved, so a failed push or GitHub call is retried on its own.
-func (r *runner) greenReply(ctx context.Context, st *task.State, spec task.Spec, wt, prompt, phase string) (string, error) {
+func (r *runner) greenReply(ctx context.Context, st *domain.State, spec domain.Spec, wt, prompt, phase string) (string, error) {
 	if st.AgentReply != "" {
 		r.log.Info("checks passed in an earlier run; publishing only", "task", spec.ID, "phase", phase)
 		return st.AgentReply, nil
@@ -329,7 +330,7 @@ func (r *runner) greenReply(ctx context.Context, st *task.State, spec task.Spec,
 // the same conversation until they pass or attempts run out. An agent error
 // that left a session behind (a dropped connection, a budget cap) also costs
 // an attempt and resumes that session. It returns the agent's last reply.
-func (r *runner) agentUntilGreen(ctx context.Context, st *task.State, spec task.Spec, wt, prompt, phase string) (string, error) {
+func (r *runner) agentUntilGreen(ctx context.Context, st *domain.State, spec domain.Spec, wt, prompt, phase string) (string, error) {
 	if st.SessionID != "" { // a previous run was interrupted mid-conversation
 		prompt = continuePrompt(phase)
 	}
@@ -344,7 +345,7 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *task.State, spec task.
 		log := r.log.With("task", spec.ID, "phase", phase, "attempt", st.Attempts)
 		log.Info("agent attempt", "resume", st.SessionID != "")
 
-		res, err := r.runAgent(ctx, log, spec.ID, phase, st.Attempts, agent.Request{
+		res, err := r.runAgent(ctx, log, spec.ID, phase, st.Attempts, domain.CodeRequest{
 			Dir: wt, Prompt: prompt, ResumeSession: st.SessionID,
 			OnSession: func(id string) {
 				st.SessionID = id // saved now, so a crash mid-attempt can resume it
@@ -361,7 +362,7 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *task.State, spec task.
 			return "", saveErr
 		}
 		if err != nil {
-			var limit *agent.UsageLimitError
+			var limit *apperrors.UsageLimitError
 			if errors.As(err, &limit) {
 				// Not the slice's fault: give the attempt back and keep the session,
 				// so the next run after the reset resumes where this one stopped.
@@ -396,7 +397,7 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *task.State, spec task.
 
 // runAgent runs one agent turn, writing its transcript to the logs as it goes
 // and logging every tool call.
-func (r *runner) runAgent(ctx context.Context, log *slog.Logger, id, phase string, attempt int, req agent.Request) (agent.Result, error) {
+func (r *runner) runAgent(ctx context.Context, log *slog.Logger, id, phase string, attempt int, req domain.CodeRequest) (domain.CodeResult, error) {
 	transcript, path := r.openLog(id, phase, attempt, "agent.jsonl")
 	if transcript != nil {
 		defer transcript.Close()
@@ -414,7 +415,7 @@ func (r *runner) runAgent(ctx context.Context, log *slog.Logger, id, phase strin
 	return res, err
 }
 
-func preflight(ctx context.Context, dir string, cfg Config) error {
+func preflight(ctx context.Context, dir string, cfg domain.Config) error {
 	for _, command := range cfg.Preflight {
 		cctx, cancel := context.WithTimeout(ctx, time.Minute)
 		cmd := exec.CommandContext(cctx, "sh", "-c", command)
@@ -454,7 +455,7 @@ func (r *runner) runChecks(ctx context.Context, dir string, names []string) (boo
 // paths, and pushes if the remote branch is missing or behind. It is safe to
 // call again after a partial failure. It returns how many commits the branch
 // has over the base branch: 0 means the slice changed nothing.
-func (r *runner) publishBranch(ctx context.Context, st *task.State, wt, message string) (int, error) {
+func (r *runner) publishBranch(ctx context.Context, st *domain.State, wt, message string) (int, error) {
 	paths, err := r.git.ChangedPaths(ctx, wt)
 	if err != nil {
 		return 0, err
@@ -497,26 +498,14 @@ func (r *runner) publishBranch(ctx context.Context, st *task.State, wt, message 
 	return commits, r.git.Push(ctx, wt, r.cfg.Remote, st.Branch)
 }
 
-func (r *runner) fetchFeedback(ctx context.Context, st *task.State, include func(int64) bool) (feedback, error) {
-	reviews, err := r.gh.ListReviews(ctx, st.PRNumber)
-	if err != nil {
-		return feedback{}, err
-	}
-	comments, err := r.gh.ListReviewComments(ctx, st.PRNumber)
-	if err != nil {
-		return feedback{}, err
-	}
-	return selectFeedback(reviews, comments, r.cfg.Reviewers, include), nil
-}
-
 // fail stops the task for a human, unless the run was interrupted or the
 // usage limit was reached: then the task keeps its status and the next run
 // resumes it.
-func (r *runner) fail(ctx context.Context, st *task.State, cause error) error {
+func (r *runner) fail(ctx context.Context, st *domain.State, cause error) error {
 	if ctx.Err() != nil {
 		return cause
 	}
-	var limit *agent.UsageLimitError
+	var limit *apperrors.UsageLimitError
 	if errors.As(cause, &limit) {
 		return fmt.Errorf("task %s paused, run again after the limit resets: %w", st.ID, cause)
 	}
@@ -529,10 +518,10 @@ func (r *runner) fail(ctx context.Context, st *task.State, cause error) error {
 	return fmt.Errorf("task %s needs a human: %w", st.ID, cause)
 }
 
-func (r *runner) state(id string) *task.State {
+func (r *runner) state(id string) *domain.State {
 	st, ok := r.states[id]
 	if !ok {
-		st = &task.State{ID: id, Status: task.StatusPending, UpdatedAt: time.Now()}
+		st = &domain.State{ID: id, Status: domain.StatusPending, UpdatedAt: time.Now()}
 		r.states[id] = st
 	}
 	return st
@@ -543,12 +532,12 @@ func (r *runner) save() error {
 }
 
 func (r *runner) summary() string {
-	counts := map[task.Status]int{}
+	counts := map[domain.Status]int{}
 	for _, spec := range r.plan.Tasks {
 		counts[r.state(spec.ID).Status]++
 	}
 	var parts []string
-	for _, s := range []task.Status{task.StatusMerged, task.StatusPROpen, task.StatusNeedsHuman, task.StatusPending} {
+	for _, s := range []domain.Status{domain.StatusMerged, domain.StatusPROpen, domain.StatusNeedsHuman, domain.StatusPending} {
 		if counts[s] > 0 {
 			parts = append(parts, fmt.Sprintf("%s=%d", s, counts[s]))
 		}
@@ -589,7 +578,7 @@ func (r *runner) writeLog(id, phase string, attempt int, name string, data []byt
 
 // readSpec reads the spec from the worktree, that is, as committed on the base
 // branch: the plan and specs must be merged before slices can use them.
-func readSpec(wt string, spec task.Spec) (string, error) {
+func readSpec(wt string, spec domain.Spec) (string, error) {
 	data, err := os.ReadFile(filepath.Join(wt, spec.SpecFile))
 	if err != nil {
 		return "", fmt.Errorf("spec %s is not on the base branch (commit and push .orchestrator/ first): %w", spec.SpecFile, err)
