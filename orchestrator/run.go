@@ -4,31 +4,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/mauriciozanettisalomao/agent-orchestrator/agent"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/git"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/github"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/filestore"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/gitcli"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/githubapi"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/out"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/store"
 )
 
 type runner struct {
-	ws     Workspace
-	cfg    domain.Config
-	plan   domain.Plan
-	states map[string]*domain.State
-	git    git.Repo
-	gh     github.Client
-	agent  agent.Claude
-	log    *slog.Logger
+	cfg        domain.Config
+	plan       domain.Plan
+	states     map[string]*domain.State
+	stateStore out.StateStorer
+	docs       out.DocumentReader
+	logs       out.LogStorer
+	worktrees  out.Worktreer
+	git        out.RepoManager
+	gh         out.PullRequester
+	agent      out.Coder
+	checks     out.CheckRunner
+	log        *slog.Logger
 }
 
 // Run does one unit of work and returns:
@@ -40,55 +43,52 @@ type runner struct {
 // Every step saves state before and after, so killing a run at any point is
 // safe: the next run picks up where it stopped.
 func Run(ctx context.Context, root, token string, log *slog.Logger) error {
-	ws := Workspace{Root: root}
-	unlock, err := store.Lock(ws.LockPath())
+	var locker out.Locker = filestore.NewRunLock(root)
+	unlock, err := locker.Lock("run", nil)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	cfg, err := LoadConfig(ws.ConfigPath())
+	var configs out.ConfigStorer = filestore.NewConfigStore(root)
+	cfg, err := configs.Load()
 	if err != nil {
 		return err
 	}
-	if err := preflight(ctx, root, cfg); err != nil {
+	checks := newCheckRunner(cfg)
+	if err := checks.Preflight(ctx, root, cfg.Preflight); err != nil {
 		return err
 	}
-	plan, err := loadPlan(ws.PlanPath())
+	var plans out.PlanReader = filestore.NewPlanStore(root)
+	plan, err := plans.Read()
 	if err != nil {
 		return fmt.Errorf("load plan (run `orchestrator split` first?): %w", err)
 	}
 	if err := plan.Validate(cfg.Checks); err != nil {
 		return fmt.Errorf("plan.json is invalid:\n%w", err)
 	}
-	states, err := store.Load(ws.StatePath())
+	var stateStore out.StateStorer = filestore.NewStateStore(root)
+	states, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.GitHubRepo, token)
+	gh, err := githubapi.New(cfg.GitHubRepo, token)
 	if err != nil {
 		return err
 	}
 	r := &runner{
-		ws: ws, cfg: cfg, plan: plan, states: states,
-		git:   git.Repo{Dir: root},
-		gh:    gh,
-		agent: newAgent(cfg, cfg.Agent.AllowedTools),
-		log:   log,
+		cfg: cfg, plan: plan, states: states,
+		stateStore: stateStore,
+		docs:       filestore.NewDocumentStore(root, cfg.SDD),
+		logs:       filestore.NewLogStore(root),
+		worktrees:  filestore.NewWorktrees(root),
+		git:        gitcli.New(root),
+		gh:         gh,
+		agent:      newAgent(cfg, cfg.Agent.AllowedTools),
+		checks:     checks,
+		log:        log,
 	}
 	return r.run(ctx)
-}
-
-func newAgent(cfg domain.Config, tools []string) agent.Claude {
-	return agent.Claude{
-		Binary:       cfg.Agent.Binary,
-		Model:        cfg.Agent.Model,
-		AllowedTools: tools,
-		MaxBudgetUSD: cfg.Agent.MaxBudgetUSD,
-		Timeout:      time.Duration(cfg.Agent.TimeoutMinutes) * time.Minute,
-		IdleTimeout:  time.Duration(cfg.Agent.IdleTimeoutMinutes) * time.Minute,
-		Env:          agentEnv(),
-	}
 }
 
 func (r *runner) run(ctx context.Context) error {
@@ -169,7 +169,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 				return err
 			}
 			r.log.Info("merged", "task", spec.ID, "pr", st.PRURL)
-			if err := r.git.RemoveWorktree(ctx, r.ws.WorktreePath(spec.ID)); err != nil {
+			if err := r.git.RemoveWorktree(ctx, r.worktrees.Path(spec.ID)); err != nil {
 				r.log.Warn("could not remove worktree", "task", spec.ID, "err", err)
 			}
 		case pr.State == "closed" && st.Status == domain.StatusPROpen:
@@ -200,11 +200,11 @@ func (r *runner) implement(ctx context.Context, spec domain.Spec) error {
 		}
 	}
 	log := r.log.With("task", spec.ID, "branch", st.Branch)
-	wt := r.ws.WorktreePath(spec.ID)
+	wt := r.worktrees.Path(spec.ID)
 	if err := r.git.EnsureWorktree(ctx, wt, st.Branch, r.cfg.Remote, r.cfg.BaseBranch); err != nil {
 		return r.fail(ctx, st, err)
 	}
-	specText, err := readSpec(wt, spec)
+	specText, err := r.readSpec(wt, spec)
 	if err != nil {
 		return r.fail(ctx, st, err)
 	}
@@ -265,7 +265,7 @@ func (r *runner) revise(ctx context.Context, spec domain.Spec) error {
 		return r.save()
 	}
 
-	wt := r.ws.WorktreePath(spec.ID)
+	wt := r.worktrees.Path(spec.ID)
 	if err := r.git.EnsureWorktree(ctx, wt, st.Branch, r.cfg.Remote, r.cfg.BaseBranch); err != nil {
 		return r.fail(ctx, st, err)
 	}
@@ -273,7 +273,7 @@ func (r *runner) revise(ctx context.Context, spec domain.Spec) error {
 	if err := r.git.FastForward(ctx, wt, r.cfg.Remote+"/"+st.Branch); err != nil {
 		return r.fail(ctx, st, fmt.Errorf("branch diverged from %s/%s; reconcile %s by hand, then retry: %w", r.cfg.Remote, st.Branch, wt, err))
 	}
-	specText, err := readSpec(wt, spec)
+	specText, err := r.readSpec(wt, spec)
 	if err != nil {
 		return r.fail(ctx, st, err)
 	}
@@ -336,7 +336,7 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *domain.State, spec dom
 	}
 	for {
 		if st.Attempts >= r.cfg.MaxAttempts {
-			return "", fmt.Errorf("no green result after %d attempts; logs in %s", st.Attempts, r.ws.LogsDir())
+			return "", fmt.Errorf("no green result after %d attempts; logs in %s", st.Attempts, r.logs.Dir())
 		}
 		st.Attempts++
 		if err := r.save(); err != nil {
@@ -380,9 +380,9 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *domain.State, spec dom
 			continue
 		}
 
-		ok, report := r.runChecks(ctx, wt, spec.Checks)
-		r.writeLog(spec.ID, phase, st.Attempts, "checks.log", []byte(report))
-		if ok {
+		report := r.checks.Run(ctx, wt, r.cfg.CheckCommands(spec.Checks))
+		r.writeLog(spec.ID, phase, st.Attempts, "checks.log", []byte(report.Output))
+		if report.Passed {
 			log.Info("checks passed")
 			st.SessionID = "" // the phase is done; the next one starts fresh (saved by greenReply)
 			return res.Text, nil
@@ -391,64 +391,28 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *domain.State, spec dom
 			return "", ctx.Err()
 		}
 		log.Warn("checks failed")
-		prompt = fixPrompt(tailString(report, 12000), phase)
+		prompt = fixPrompt(tailString(report.Output, 12000), phase)
 	}
 }
 
 // runAgent runs one agent turn, writing its transcript to the logs as it goes
 // and logging every tool call.
 func (r *runner) runAgent(ctx context.Context, log *slog.Logger, id, phase string, attempt int, req domain.CodeRequest) (domain.CodeResult, error) {
-	transcript, path := r.openLog(id, phase, attempt, "agent.jsonl")
+	transcript, file := r.openLog(id, phase, attempt, "agent.jsonl")
 	if transcript != nil {
 		defer transcript.Close()
 		req.Transcript = transcript
-		log.Info("agent transcript", "file", path)
+		log.Info("agent transcript", "file", file)
 	}
 	req.OnToolUse = func(tool, detail string) {
 		log.Info("tool", "name", tool, "detail", detail)
 	}
-	res, err := r.agent.Run(ctx, req)
+	res, err := r.agent.Code(ctx, req)
 	log.Info("agent finished", "subtype", res.Subtype, "turns", res.Turns, "cost_usd", fmt.Sprintf("%.2f", res.CostUSD))
 	if len(res.DeniedTools) > 0 {
 		log.Warn("agent was denied tools outside its allowlist", "tools", res.DeniedTools)
 	}
 	return res, err
-}
-
-func preflight(ctx context.Context, dir string, cfg domain.Config) error {
-	for _, command := range cfg.Preflight {
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		cmd := exec.CommandContext(cctx, "sh", "-c", command)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		cancel()
-		if err != nil {
-			return fmt.Errorf("environment not ready, nothing was done: preflight %q failed: %w\n%s", command, err, tailString(string(out), 2000))
-		}
-	}
-	return nil
-}
-
-func (r *runner) runChecks(ctx context.Context, dir string, names []string) (bool, string) {
-	var report strings.Builder
-	timeout := time.Duration(r.cfg.CheckTimeoutMinutes) * time.Minute
-	for _, name := range names {
-		for _, command := range r.cfg.Checks[name] {
-			cctx, cancel := context.WithTimeout(ctx, timeout)
-			cmd := exec.CommandContext(cctx, "sh", "-c", command)
-			cmd.Dir = dir
-			cmd.Env = agentEnv()
-			cmd.WaitDelay = 10 * time.Second
-			out, err := cmd.CombinedOutput()
-			cancel()
-			fmt.Fprintf(&report, "$ %s\n%s\n", command, out)
-			if err != nil {
-				fmt.Fprintf(&report, "FAILED (%s): %v\n", name, err)
-				return false, report.String()
-			}
-		}
-	}
-	return true, report.String()
 }
 
 // publishBranch commits whatever the agent left, refuses changes to protected
@@ -528,7 +492,7 @@ func (r *runner) state(id string) *domain.State {
 }
 
 func (r *runner) save() error {
-	return store.Save(r.ws.StatePath(), r.states)
+	return r.stateStore.Save(r.states)
 }
 
 func (r *runner) summary() string {
@@ -545,31 +509,30 @@ func (r *runner) summary() string {
 	return strings.Join(parts, " ")
 }
 
-func (r *runner) logPath(id, phase string, attempt int, name string) (string, error) {
-	if err := os.MkdirAll(r.ws.LogsDir(), 0o700); err != nil {
-		return "", err
-	}
-	file := fmt.Sprintf("%s-%s-%s-%d-%s", time.Now().UTC().Format("20060102T150405Z"), id, phase, attempt, name)
-	return filepath.Join(r.ws.LogsDir(), file), nil
+// logName is the file name of one attempt's log: <ts>-<id>-<phase>-<attempt>-<name>.
+func logName(id, phase string, attempt int, name string) string {
+	return fmt.Sprintf("%s-%s-%s-%d-%s", time.Now().UTC().Format("20060102T150405Z"), id, phase, attempt, name)
 }
 
 // openLog returns nil when the log cannot be created: logs never stop a run.
-func (r *runner) openLog(id, phase string, attempt int, name string) (*os.File, string) {
-	path, err := r.logPath(id, phase, attempt, name)
-	if err == nil {
-		var f *os.File
-		if f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			return f, path
-		}
+// It also returns the log's path, for the terminal.
+func (r *runner) openLog(id, phase string, attempt int, name string) (io.WriteCloser, string) {
+	file := logName(id, phase, attempt, name)
+	w, err := r.logs.Create(file)
+	if err != nil {
+		r.log.Warn("could not create log", "err", err)
+		return nil, ""
 	}
-	r.log.Warn("could not create log", "err", err)
-	return nil, ""
+	return w, path.Join(r.logs.Dir(), file)
 }
 
 func (r *runner) writeLog(id, phase string, attempt int, name string, data []byte) {
-	path, err := r.logPath(id, phase, attempt, name)
+	w, err := r.logs.Create(logName(id, phase, attempt, name))
 	if err == nil {
-		err = os.WriteFile(path, data, 0o600)
+		_, err = w.Write(data)
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
 	}
 	if err != nil {
 		r.log.Warn("could not write log", "err", err)
@@ -578,12 +541,12 @@ func (r *runner) writeLog(id, phase string, attempt int, name string, data []byt
 
 // readSpec reads the spec from the worktree, that is, as committed on the base
 // branch: the plan and specs must be merged before slices can use them.
-func readSpec(wt string, spec domain.Spec) (string, error) {
-	data, err := os.ReadFile(filepath.Join(wt, spec.SpecFile))
+func (r *runner) readSpec(wt string, spec domain.Spec) (string, error) {
+	doc, err := r.docs.Spec(wt, spec.SpecFile)
 	if err != nil {
 		return "", fmt.Errorf("spec %s is not on the base branch (commit and push .orchestrator/ first): %w", spec.SpecFile, err)
 	}
-	return string(data), nil
+	return doc.Content, nil
 }
 
 func tailString(s string, n int) string {

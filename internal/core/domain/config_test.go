@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestCheckCommands(t *testing.T) {
+	c := Config{Checks: map[string][]string{"go": {"go vet ./...", "go test ./..."}, "lint": {"golangci-lint run"}}}
+	got := c.CheckCommands([]string{"lint", "go"})
+	want := []CheckCommand{
+		{Check: "lint", Command: "golangci-lint run"},
+		{Check: "go", Command: "go vet ./..."},
+		{Check: "go", Command: "go test ./..."},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CheckCommands = %v, want %v", got, want)
+	}
+}
+
 func TestPresetConfig(t *testing.T) {
 	for _, name := range []string{"go", "node", "python"} {
 		cfg, err := PresetConfig(name)

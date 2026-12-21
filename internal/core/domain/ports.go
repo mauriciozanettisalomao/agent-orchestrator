@@ -67,6 +67,14 @@ type CheckReport struct {
 	Output string // each command and its output, as written to the checks log
 }
 
+// LogFile is one file of the logs directory. Slice 1.3 adds what its name
+// says (kind, slice, phase, attempt, time).
+type LogFile struct {
+	Name    string // base name; the only handle LogStorer.Open accepts
+	Size    int64
+	ModTime time.Time
+}
+
 // Document is a markdown file the core reads: the design document, the split
 // notes or a spec.
 type Document struct {

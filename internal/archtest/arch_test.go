@@ -250,6 +250,75 @@ func TestTagRule(t *testing.T) {
 	}
 }
 
+// adapterProblem says why a file of the adapter in dir (e.g.
+// internal/adapter/out/claude) may not import path, or "" if it may: an
+// adapter never imports another adapter (§3.1).
+func adapterProblem(module, dir, path string) string {
+	own := module + "/" + dir
+	if strings.HasPrefix(path, module+"/internal/adapter/") && path != own && !strings.HasPrefix(path, own+"/") {
+		return "adapters do not import each other"
+	}
+	return ""
+}
+
+func TestAdaptersDoNotImportEachOther(t *testing.T) {
+	module := modulePath(readGoMod(t))
+	adapters, err := filepath.Glob(filepath.Join(repoRoot, "internal", "adapter", "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(adapters) < 5 {
+		t.Fatalf("found only %d adapters: is the glob looking in the right place?", len(adapters))
+	}
+	for _, adapter := range adapters {
+		dir, err := filepath.Rel(repoRoot, adapter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir = filepath.ToSlash(dir)
+		err = filepath.WalkDir(adapter, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return err
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range f.Imports {
+				p, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return err
+				}
+				if why := adapterProblem(module, dir, p); why != "" {
+					t.Errorf("%s imports %q: %s", path, p, why)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAdapterRule(t *testing.T) {
+	const module = "example.com/m"
+	const dir = "internal/adapter/out/claude"
+	for path, wantFail := range map[string]bool{
+		module + "/internal/adapter/out/filestore":  true,
+		module + "/internal/adapter/in/cli":         true,
+		module + "/internal/adapter/out/claude":     false,
+		module + "/internal/adapter/out/claude/sub": false,
+		module + "/internal/platform/childenv":      false,
+		module + "/internal/core/port/out":          false,
+		"os/exec":                                   false,
+	} {
+		if got := adapterProblem(module, dir, path) != ""; got != wantFail {
+			t.Errorf("adapterProblem(%q) failing = %v, want %v", path, got, wantFail)
+		}
+	}
+}
+
 func TestGoModRule(t *testing.T) {
 	tests := []struct {
 		name     string
