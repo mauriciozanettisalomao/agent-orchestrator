@@ -545,6 +545,99 @@ Safe by construction:
 
 There is no syntax highlighting in v1. A document is rendered once per mtime and cached in memory.
 
+### 7.6 Theme: the player skin
+
+The UI looks like a late-90s desktop media player: dark beveled windows, a green display, transport buttons,
+a playlist. The metaphor fits the tool. The plan is a playlist of slices, `run` plays the next one, and the
+display shows what is playing now and for how long.
+
+**An original skin, in the style of the era.** It copies no existing player. No product names, logos, skin
+files or bitmaps from any player or skin. Everything is drawn with CSS: borders, gradients, shadows and text.
+A test fails if an embedded file contains the name of a real player (`winamp`, any case).
+
+**What the theme may use**, inside the CSP of §9 and the dependency policy of §1.3:
+
+- One stylesheet, `static/app.css`. Colors are CSS custom properties, defined once in its `:root` block
+  (table below). Rules use only `var(--…)`. No color literal appears outside `:root`.
+- System fonts only. Display text: `ui-monospace, "SF Mono", Menlo, Consolas, monospace`. Reading text:
+  `system-ui, sans-serif`. No font files, no image files, no `@import`, no `url()` outside `data:`.
+- No inline `style=` attribute (§9 already forbids inline styles). So bar heights and widths come from
+  classes: `lvl-0` … `lvl-20`, one level per 5% (`lvl-N` for a value in `[5N, 5N+5)` percent, 100% is
+  `lvl-20`). The number is always printed next to the bar as well.
+
+| Token | Value | Used for |
+|---|---|---|
+| `--chrome` | `#2b2f3a` | window bodies, buttons |
+| `--chrome-light` | `#4a5263` | top and left bevel edges |
+| `--chrome-dark` | `#14161b` | bottom and right bevel edges, pressed buttons |
+| `--title-from`, `--title-to` | `#1c2a52`, `#3a5aa8` | title bar gradient |
+| `--title-text` | `#e6e9f0` | title bar text |
+| `--display-bg` | `#050a06` | display panels, job output |
+| `--display-text` | `#3cff5a` | display text, bars |
+| `--display-dim` | `#1f6b2c` | unlit bar segments, decoration only (not for text) |
+| `--warn` | `#ffb000` | stale data, chip at 90% or more |
+| `--fail` | `#ff6b6b` | `needs_human`, limit hit, failed job |
+| `--read-bg`, `--read-text` | `#1b1e25`, `#d8dde6` | document pages (SDD, specs, logs) |
+| `--link` | `#7fb2ff` | links in reading text |
+
+**Layout.** Every page is a stack of **windows**: a `<section class="window">` with a title bar (`.titlebar`,
+the window's name) and a beveled body. Pages are server-rendered HTML as before; the windows are only
+markup and CSS. Windows are as wide as the page (max 1100 px) and stack on narrow screens.
+
+The overview (`/`) has two windows. The **main window**:
+
+| Field | Example | Source |
+|---|---|---|
+| Title bar | `acme/my-service · main` | config: repository, base branch |
+| State glyph | `▶` running, `■` idle | lock holder |
+| Timer (large digits) | `12:04`; `--:--` when idle | time since `StepStartedAt` of the active slice; JS ticks it each second |
+| Marquee | `1.5 · Documents · agent · attempt 2 of 3` | the current step (§7.2); scrolls with CSS, still under `prefers-reduced-motion` |
+| Small fields | `ATT 2/3` · `$7.66` | attempts and cost of the active slice |
+| Usage chip | `5H 42% · 7D 10%` | §7.2, colors in §8.3 |
+| Analyzer | one bar per status: pending, implementing, revising, pr_open, needs_human, merged | counts per status, as `lvl-N` of count / total slices |
+| Seek bar | `9 / 14 merged` | merged slices / total slices |
+| Transport row | `▶ Run` · `☰ Split -force` | §7.3 (from 1.7) |
+
+The **playlist window** is the slice table of §7.2, styled as a playlist: one row per slice in plan order,
+numbered, the active slice highlighted. Its footer reads like a playlist total: `14 slices · $23.10`. It stays
+a `<table>`, so the columns of §7.2 keep their headers.
+
+Other pages have one wide window:
+
+| Page | Window body |
+|---|---|
+| `/sdd`, `/split`, `/slices/{id}` | reading panel (`--read-bg`, `--read-text`, `system-ui`, max 80 characters a line). Code blocks use the display colors. `/slices/{id}` also has the current-step panel as a small display, and Retry and Reset in a transport row. |
+| `/logs`, `/logs/{name}` | `/logs` as a playlist; one log as a reading panel, transcripts as a timeline |
+| `/jobs/{id}` | the output in a display panel (green on black, monospace), Cancel in a transport row |
+| `/usage` | an **equalizer**: one vertical bar per usage window (`5-hour`, `7-day`, …) with its percentage and reset time under it; the spend table as a playlist (§8.3) |
+
+**Buttons.** Transport buttons are real `<button>`s inside `<form method="post">` (§7.3): a beveled square
+with a glyph **and** a visible text label. `:active` and `:focus-visible` draw them pressed (inset bevel) and
+outlined. Disabled buttons are dimmed, and the display says why ("run in progress (pid 4242, started …)").
+
+| Action | Glyph | Where |
+|---|---|---|
+| Run | `▶` | overview |
+| Split -force | `☰` | overview, behind its confirm |
+| Retry | `⟲` | `/slices/{id}` |
+| Reset | `⏏` | `/slices/{id}`, behind its confirm |
+| Cancel | `■` | `/jobs/{id}` |
+| Check now | `↻` | `/usage`, the chip |
+
+**Status glyphs.** Every status badge shows a glyph and its name, never color alone: `○ pending`,
+`▶ implementing`, `↻ revising`, `◆ pr_open`, `⚠ needs_human`, `✓ merged`. A stalled step (§7.2) makes the
+timer blink, as a paused player does, and the marquee says "stalled".
+
+**Accessibility.** Text meets 4.5:1 contrast on its background (`--display-dim` is never used for text). The
+title bars carry only `--title-text`, checked on both title colors. The other text colors (`--display-text`,
+`--warn`, `--fail`, `--read-text`, `--link`) appear only on `--display-bg`, `--chrome` and `--read-bg`, and are
+checked on all three. The lowest pair, `--fail` on `--chrome`, is 4.8:1. Status colors never go in a title
+bar.
+`@media (prefers-reduced-motion: reduce)` turns off the marquee and the blinking. Without JS the timer shows
+the server's value and the page still works (§7.4).
+
+One theme, no theme switcher. Because colors are tokens, a second theme later is a CSS-only change (§13).
+
 ## 8. Claude usage
 
 ### 8.1 Where the numbers come from
@@ -654,6 +747,7 @@ machine is trusted, just as `run` does.
 | Markdown renderer written for this tool (§7.5) | goldmark; marked.js + DOMPurify in the browser | goldmark is good, but it would be the first `require` in `go.mod`, against §1.3, for documents we write ourselves. JS libraries would have to be vendored and need a CSP exception. Our own subset is a few hundred lines, escapes by construction, and is fuzzed. When it misses some syntax, the text still shows, just unformatted. |
 | Server-rendered HTML | React or Svelte SPA | A build toolchain and a second language, for a handful of pages. |
 | Explicit `Step` in state | Infer the step from which log file is newest | Inference breaks on the edge cases (publishing, a killed run, a resumed session). |
+| An original retro player skin, colors as CSS tokens (§7.6) | A plain dashboard look; an existing player's skin | A plain look works, but the player metaphor (playlist of slices, display of what is playing now) makes the state readable at a glance. Copying an existing skin would reuse someone else's artwork and branding. |
 | stdlib `flag` in `cli` | Cobra | A dependency for seven commands; the current parser (flags after positional args) already works. |
 
 ## 11. Implementation slices
@@ -782,7 +876,7 @@ Acceptance:
 
 ### 1.4 UI skeleton and overview
 
-Scope: §7.1, §7.2 (header and `/`), §9 in full. `httpui`, the `ui` command, embedded templates and CSS, the
+Scope: §7.1, §7.2 (header and `/`), §7.6 (theme), §9 in full. `httpui`, the `ui` command, embedded templates and CSS, the
 security middleware, `/events/snapshot`, the overview page, read-only (no action buttons yet). `httpui` is
 tested against a fake `BoardReader`.
 
@@ -791,6 +885,8 @@ Acceptance (`httptest`):
 - A non-loopback `-addr` is refused.
 - Every response carries the CSP and the other headers of §9.
 - The overview renders: the status counts, a pending slice with its "waiting on", the error of a missing plan.
+- The theme of §7.6: the main window (timer, marquee, analyzer, seek bar) and the playlist window; colors only
+  in `:root`; no font, image or external URL; status glyphs with their names; reduced motion respected.
 
 ### 1.5 Documents: SDD, split, slice
 
@@ -831,6 +927,7 @@ Acceptance:
 - An action whose id is not in the plan gets `400`, without exec.
 - With the lock held by another process, the buttons render disabled and `POST` gets `409`.
 - POST without a matching `Origin`: `403`.
+- Buttons are transport buttons (§7.6): glyph and text label, pressed and disabled styles.
 
 ### 1.8 Usage page
 
@@ -841,6 +938,7 @@ Acceptance:
   one with an unknown window.
 - The spend table sums a fixture of transcripts correctly, and notes attempts without a `result`.
 - Check now is disabled while the lock is held.
+- The windows render as the equalizer of §7.6, with `lvl-N` classes matching the percentages.
 
 ## 12. Open questions
 
@@ -858,3 +956,4 @@ Acceptance:
 - Diff view of a slice's worktree before publishing.
 - Notifications (desktop or Slack) on `needs_human` and on `pr_open`.
 - Other coding agents behind `out.Coder`.
+- A second theme (a light one, for example) and a switcher. The tokens of §7.6 make it a CSS-only change.
