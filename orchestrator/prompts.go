@@ -5,10 +5,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mauriciozanettisalomao/agent-orchestrator/task"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 )
 
-func splitPrompt(cfg Config, notes string) string {
+func splitPrompt(cfg domain.Config, notes string) string {
 	checkNames := make([]string, 0, len(cfg.Checks))
 	for name, cmds := range cfg.Checks {
 		checkNames = append(checkNames, fmt.Sprintf("- `%s`: %s", name, strings.Join(cmds, " && ")))
@@ -55,7 +55,7 @@ Rules for plan.json:
 	return b.String()
 }
 
-func checkCommands(cfg Config, spec task.Spec) string {
+func checkCommands(cfg domain.Config, spec domain.Spec) string {
 	var lines []string
 	for _, name := range spec.Checks {
 		for _, cmd := range cfg.Checks[name] {
@@ -68,7 +68,7 @@ func checkCommands(cfg Config, spec task.Spec) string {
 // toolRules keeps the agent inside its allowlist: a denied call is wasted work,
 // and nobody is there to approve one or answer a question. The config's tool
 // hints (language-specific) follow the generic rules.
-func toolRules(cfg Config) string {
+func toolRules(cfg domain.Config) string {
 	lines := []string{
 		"- Run each command in its own Bash call, exactly as written: no &&, ;, |, $(...) or redirects.",
 		"  Calls outside the allowlist are denied, and nobody can approve them.",
@@ -87,7 +87,7 @@ func toolRules(cfg Config) string {
 }
 
 // designRef points the agent at the design document, when the config names one.
-func designRef(cfg Config) string {
+func designRef(cfg domain.Config) string {
 	if cfg.SDD == "" {
 		return ""
 	}
@@ -97,7 +97,7 @@ func designRef(cfg Config) string {
 const prDescriptionAsk = `When you are done, reply with only the pull request description in Markdown:
 ## Summary, ## Decisions (choices the spec left open, and why), ## Open questions and TODOs, ## How to test.`
 
-func implementPrompt(cfg Config, spec task.Spec, specText string) string {
+func implementPrompt(cfg domain.Config, spec domain.Spec, specText string) string {
 	return fmt.Sprintf(`You are implementing slice %s (%s) in this repository.
 
 The slice spec:
@@ -147,7 +147,7 @@ look at the current state of the files, finish the work, and run the checks your
 %s`, replyAsk(phase))
 }
 
-func revisePrompt(cfg Config, spec task.Spec, specText string, prNumber int, fb feedback) string {
+func revisePrompt(cfg domain.Config, spec domain.Spec, specText string, prNumber int, fb domain.Feedback) string {
 	return fmt.Sprintf(`You are revising slice %s (%s) after review of pull request #%d.
 
 The slice spec:
@@ -169,7 +169,7 @@ After you finish, the orchestrator runs these commands and rejects the work if a
 %s`, spec.ID, spec.Title, prNumber, specText, fb.Markdown(), toolRules(cfg), checkCommands(cfg, spec), reviseReplyAsk)
 }
 
-func prBody(spec task.Spec, st *task.State, description string) string {
+func prBody(spec domain.Spec, st *domain.State, description string) string {
 	const max = 60000 // GitHub's limit is 65536 characters
 	if len(description) > max {
 		description = description[:max] + "\n\n…(truncated)"

@@ -3,68 +3,14 @@ package orchestrator
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/in"
 )
 
-func TestPresetConfig(t *testing.T) {
-	for _, name := range []string{"go", "node", "python"} {
-		cfg, err := PresetConfig(name)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if len(cfg.Checks[name]) == 0 {
-			t.Errorf("%s: no %q check: %v", name, name, cfg.Checks)
-		}
-		if len(cfg.Agent.ToolHints) == 0 {
-			t.Errorf("%s: no tool hints", name)
-		}
-		for _, tool := range baseTools {
-			if !slices.Contains(cfg.Agent.AllowedTools, tool) {
-				t.Errorf("%s: base tool %q missing", name, tool)
-			}
-		}
-	}
-
-	none, err := PresetConfig("none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(none.Checks) != 0 || len(none.Agent.ToolHints) != 0 || !slices.Equal(none.Agent.AllowedTools, baseTools) {
-		t.Errorf("none adds something: %+v", none)
-	}
-
-	if _, err := PresetConfig("rust"); err == nil || !strings.Contains(err.Error(), "go, node, none, python") {
-		t.Errorf("unknown preset: err = %v", err)
-	}
-}
-
-func TestPresetConfigDoesNotShareState(t *testing.T) {
-	a, _ := PresetConfig("go")
-	a.Checks["go"][0] = "changed"
-	a.Agent.AllowedTools[0] = "changed"
-	b, _ := PresetConfig("go")
-	if b.Checks["go"][0] == "changed" || b.Agent.AllowedTools[0] == "changed" {
-		t.Fatal("a preset's config shares slices with the next one")
-	}
-}
-
-func TestValidateSDDOptional(t *testing.T) {
-	cfg, _ := PresetConfig("go")
-	cfg.GitHubRepo = "owner/name"
-	cfg.Reviewers = []string{"someone"}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("no sdd: %v", err)
-	}
-	cfg.SDD = "../outside.md"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("sdd outside the repository was accepted")
-	}
-}
-
 func TestInit(t *testing.T) {
-	opts := InitOptions{GitHubRepo: "owner/name", Reviewers: []string{"someone"}}
+	opts := in.InitOptions{GitHubRepo: "owner/name", Reviewers: []string{"someone"}}
 
 	if err := Init(t.TempDir(), opts); err == nil || !strings.Contains(err.Error(), "preset is required") {
 		t.Fatalf("no preset: err = %v", err)
@@ -94,6 +40,87 @@ func TestInit(t *testing.T) {
 	}
 }
 
+// goConfigFixture is config.json as init wrote it before the domain types,
+// for the go preset.
+const goConfigFixture = `{
+  "github_repo": "owner/name",
+  "remote": "origin",
+  "base_branch": "main",
+  "sdd": "docs/design.md",
+  "reviewers": [
+    "someone"
+  ],
+  "checks": {
+    "go": [
+      "go build ./...",
+      "go vet ./...",
+      "go test ./..."
+    ]
+  },
+  "check_timeout_minutes": 15,
+  "preflight": null,
+  "max_attempts": 3,
+  "max_open_prs": 1,
+  "draft_prs": false,
+  "protected_paths": [
+    ".orchestrator/"
+  ],
+  "agent": {
+    "binary": "claude",
+    "model": "",
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go mod tidy:*)",
+      "Bash(go get:*)",
+      "Bash(gofmt:*)",
+      "Bash(go version:*)",
+      "Bash(go env:*)",
+      "Bash(go doc:*)"
+    ],
+    "tool_hints": [
+      "For a dependency's API, run go doc (e.g. go doc github.com/jackc/pgx/v5/pgtype Int8)."
+    ],
+    "max_budget_usd": 10,
+    "timeout_minutes": 60,
+    "idle_timeout_minutes": 15
+  }
+}
+`
+
+func TestInitWritesTheSameBytes(t *testing.T) {
+	root := t.TempDir()
+	opts := in.InitOptions{GitHubRepo: "owner/name", SDD: "docs/design.md", Reviewers: []string{"someone"}, Preset: "go"}
+	if err := Init(root, opts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(Workspace{Root: root}.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != goConfigFixture {
+		t.Fatalf("config.json differs from the fixture:\n%s", data)
+	}
+	cfg, err := LoadConfig(Workspace{Root: root}.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SDD != "docs/design.md" || len(cfg.Agent.AllowedTools) != 19 || cfg.MaxAttempts != 3 {
+		t.Fatalf("loaded config = %+v", cfg)
+	}
+}
+
 // A config file's checks replace the defaults instead of being merged with them.
 func TestLoadConfigChecksAreOnlyTheFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -107,5 +134,19 @@ func TestLoadConfigChecksAreOnlyTheFiles(t *testing.T) {
 	}
 	if len(cfg.Checks) != 1 || cfg.Checks["node"] == nil {
 		t.Fatalf("checks = %v", cfg.Checks)
+	}
+	if cfg.Remote != "origin" || cfg.Agent.Binary != "claude" {
+		t.Fatalf("defaults lost: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRejectsUnknownFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data := `{"github_repo": "owner/name", "reviewers": ["someone"], "checks": {"go": ["go test ./..."]}, "agent": {"binray": "x"}}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "binray") {
+		t.Fatalf("err = %v", err)
 	}
 }

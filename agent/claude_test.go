@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
 )
 
 // fakeClaude writes a script that prints the given stream-json lines and exits with code.
@@ -38,7 +41,7 @@ func TestRunSuccess(t *testing.T) {
 		`{"type":"result","subtype":"success","is_error":false,"result":" PR body ","session_id":"s-1","total_cost_usd":0.5,"num_turns":3,"permission_denials":[{"tool_name":"WebFetch"}]}`)
 	var transcript bytes.Buffer
 	var tools, sessions []string
-	res, err := Claude{Binary: bin}.Run(context.Background(), Request{
+	res, err := Claude{Binary: bin}.Run(context.Background(), domain.CodeRequest{
 		Dir: t.TempDir(), Prompt: "do it", Transcript: &transcript,
 		OnToolUse: func(tool, detail string) { tools = append(tools, tool+": "+detail) },
 		OnSession: func(id string) { sessions = append(sessions, id) },
@@ -66,7 +69,7 @@ func TestRunSuccess(t *testing.T) {
 func TestRunErrorKeepsSession(t *testing.T) {
 	bin := fakeClaude(t, 1, initEvent,
 		`{"type":"result","subtype":"success","is_error":true,"result":"API Error: socket closed","session_id":"s-1"}`)
-	res, err := Claude{Binary: bin}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
+	res, err := Claude{Binary: bin}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
 	if err == nil || !strings.Contains(err.Error(), "socket closed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -77,7 +80,7 @@ func TestRunErrorKeepsSession(t *testing.T) {
 
 func TestRunDiesWithoutResult(t *testing.T) {
 	bin := fakeClaude(t, 2, initEvent)
-	res, err := Claude{Binary: bin}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
+	res, err := Claude{Binary: bin}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
 	if err == nil || !strings.Contains(err.Error(), "without a result") {
 		t.Fatalf("err = %v", err)
 	}
@@ -89,13 +92,16 @@ func TestRunDiesWithoutResult(t *testing.T) {
 func TestRunUsageLimit(t *testing.T) {
 	bin := fakeClaude(t, 1, initEvent,
 		`{"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit · resets 11:50pm (America/Sao_Paulo)","session_id":"s-1"}`)
-	res, err := Claude{Binary: bin}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
-	var limit *UsageLimitError
+	res, err := Claude{Binary: bin}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
+	var limit *apperrors.UsageLimitError
 	if !errors.As(err, &limit) {
 		t.Fatalf("err = %v, want *UsageLimitError", err)
 	}
 	if !strings.Contains(limit.Message, "resets 11:50pm") {
 		t.Fatalf("message lost: %q", limit.Message)
+	}
+	if want := "claude usage limit reached: You've hit your limit · resets 11:50pm (America/Sao_Paulo)"; err.Error() != want {
+		t.Fatalf("text = %q, want %q", err.Error(), want)
 	}
 	if res.SessionID != "s-1" {
 		t.Fatalf("session lost: %+v", res)
@@ -105,8 +111,8 @@ func TestRunUsageLimit(t *testing.T) {
 func TestRunOtherErrorIsNotUsageLimit(t *testing.T) {
 	bin := fakeClaude(t, 1, initEvent,
 		`{"type":"result","subtype":"success","is_error":true,"result":"API Error: socket closed","session_id":"s-1"}`)
-	_, err := Claude{Binary: bin}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
-	var limit *UsageLimitError
+	_, err := Claude{Binary: bin}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
+	var limit *apperrors.UsageLimitError
 	if err == nil || errors.As(err, &limit) {
 		t.Fatalf("err = %v, want a plain error", err)
 	}
@@ -120,7 +126,7 @@ func TestRunStopsWhenIdle(t *testing.T) {
 	}
 	start := time.Now()
 	// The timeout leaves room for a slow process start before the first event.
-	res, err := Claude{Binary: bin, IdleTimeout: 2 * time.Second}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
+	res, err := Claude{Binary: bin, IdleTimeout: 2 * time.Second}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
 	if err == nil || !strings.Contains(err.Error(), "wrote nothing") {
 		t.Fatalf("err = %v, want an idle error", err)
 	}
@@ -143,7 +149,7 @@ func TestRunActiveIsNotIdle(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Claude{Binary: bin, IdleTimeout: 2 * time.Second}.Run(context.Background(), Request{Dir: t.TempDir(), Prompt: "x"})
+	res, err := Claude{Binary: bin, IdleTimeout: 2 * time.Second}.Run(context.Background(), domain.CodeRequest{Dir: t.TempDir(), Prompt: "x"})
 	if err != nil || res.Text != "done" {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}

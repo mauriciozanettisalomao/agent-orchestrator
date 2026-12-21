@@ -4,12 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mauriciozanettisalomao/agent-orchestrator/task"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 )
 
 func TestImplementPromptDesignReference(t *testing.T) {
-	spec := task.Spec{ID: "1", Title: "First", Checks: []string{"node"}}
-	cfg, _ := PresetConfig("node")
+	spec := domain.Spec{ID: "1", Title: "First", Checks: []string{"node"}}
+	cfg, _ := domain.PresetConfig("node")
 
 	without := implementPrompt(cfg, spec, "the spec")
 	if strings.Contains(without, "The full design is in") {
@@ -24,13 +24,13 @@ func TestImplementPromptDesignReference(t *testing.T) {
 }
 
 func TestToolRulesHints(t *testing.T) {
-	node, _ := PresetConfig("node")
+	node, _ := domain.PresetConfig("node")
 	rules := toolRules(node)
 	if strings.Contains(rules, "go doc") || !strings.Contains(rules, "node_modules") {
 		t.Errorf("node rules:\n%s", rules)
 	}
 
-	none, _ := PresetConfig("none")
+	none, _ := domain.PresetConfig("none")
 	rules = toolRules(none)
 	if strings.Contains(rules, "go doc") || strings.Contains(rules, "node_modules") || strings.Contains(rules, "pydoc") {
 		t.Errorf("none has language hints:\n%s", rules)

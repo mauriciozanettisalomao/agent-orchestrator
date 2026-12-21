@@ -15,40 +15,38 @@ import (
 	"time"
 
 	"github.com/mauriciozanettisalomao/agent-orchestrator/git"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/in"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/store"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/task"
 )
 
-type InitOptions struct {
-	GitHubRepo string
-	SDD        string // optional: only split needs it
-	Reviewers  []string
-	Preset     string // a name from PresetNames
-}
-
 // Init writes config.json from a preset, and the .gitignore entries.
-func Init(root string, opts InitOptions) error {
+func Init(root string, opts in.InitOptions) error {
 	ws := Workspace{Root: root}
 	if _, err := os.Stat(ws.ConfigPath()); err == nil {
 		return fmt.Errorf("%s already exists", ws.ConfigPath())
 	}
 	if opts.Preset == "" {
-		return fmt.Errorf("a preset is required (one of: %s)", strings.Join(PresetNames(), ", "))
+		return fmt.Errorf("a preset is required (one of: %s)", strings.Join(domain.PresetNames(), ", "))
 	}
-	cfg, err := PresetConfig(opts.Preset)
+	cfg, err := domain.PresetConfig(opts.Preset)
 	if err != nil {
 		return err
 	}
 	cfg.GitHubRepo = opts.GitHubRepo
 	cfg.SDD = opts.SDD
 	cfg.Reviewers = opts.Reviewers
-	if err := cfg.validate(opts.Preset != "none"); err != nil {
+	validate := cfg.Validate
+	if opts.Preset == "none" {
+		validate = cfg.ValidateWithoutChecks
+	}
+	if err := validate(); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(ws.SpecsDir(), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(toConfigFile(cfg), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -83,7 +81,7 @@ func ensureGitignore(path string) error {
 
 func Status(root string, w io.Writer) error {
 	ws := Workspace{Root: root}
-	plan, err := task.LoadPlan(ws.PlanPath())
+	plan, err := loadPlan(ws.PlanPath())
 	if err != nil {
 		return err
 	}
@@ -98,11 +96,11 @@ func Status(root string, w io.Writer) error {
 	for _, t := range plan.Tasks {
 		st := states[t.ID]
 		if st == nil {
-			st = &task.State{ID: t.ID, Status: task.StatusPending}
+			st = &domain.State{ID: t.ID, Status: domain.StatusPending}
 		}
 		total += st.CostUSD
 		waiting := ""
-		if st.Status == task.StatusPending {
+		if st.Status == domain.StatusPending {
 			waiting = strings.Join(plan.WaitingOn(t, states), ",")
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t$%.2f\t%s\n", t.ID, st.Status, st.PRURL, waiting, st.CostUSD, t.Title)
