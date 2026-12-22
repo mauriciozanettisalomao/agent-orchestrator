@@ -17,12 +17,22 @@ type ConfigStorer interface {
 	// Create writes a new config and the .gitignore entries; it refuses to
 	// overwrite an existing config.
 	Create(cfg domain.Config) error
+	// Exists reports whether a config file is there, valid or not.
+	Exists() bool
+	// Path is where the config lives, for the messages that name it.
+	Path() string
 }
 
 // PlanReader reads the plan a human reviewed.
 type PlanReader interface {
 	// Read decodes the plan; it does not validate it.
 	Read() (domain.Plan, error)
+	// Exists reports whether a plan file is there, valid or not.
+	Exists() bool
+	// Path is where the plan lives, for the messages that name it.
+	Path() string
+	// CreateSpecsDir makes the directory split's planner writes the specs into.
+	CreateSpecsDir() error
 }
 
 // StateStorer persists the orchestrator's progress on every slice.
@@ -49,16 +59,31 @@ type DocumentReader interface {
 	// no error, when there is none.
 	SplitNotes() (domain.Document, error)
 	// Spec reads a spec file (a path from the plan) from the checkout in dir,
-	// that is, as committed on the branch checked out there.
+	// that is, as committed on the branch checked out there. dir is the
+	// repository root or a slice's worktree (Worktreer.Path).
 	Spec(dir, path string) (domain.Document, error)
+	// StatSpec checks that a spec file (a path from the plan) exists in the
+	// repository root, without reading it; the error says why not.
+	StatSpec(path string) error
 }
 
 // LogStorer keeps the per-attempt logs (agent transcripts, check output).
 type LogStorer interface {
-	// Create opens a new log file with that name for writing.
+	// Create opens a new log file with that name (a base name) for writing.
 	Create(name string) (io.WriteCloser, error)
-	// Open opens an existing log file for reading.
+	// List lists the log files, sorted by name.
+	List() ([]domain.LogFile, error)
+	// Open opens an existing log file for reading; it fails with an
+	// *apperrors.NotFoundError for a name that is not in List.
 	Open(name string) (io.ReadCloser, error)
+	// Dir is where the logs live, for the messages that point a human there.
+	Dir() string
+}
+
+// Worktreer locates the git worktree of each slice.
+type Worktreer interface {
+	// Path is the worktree directory of the slice with that id.
+	Path(id string) string
 }
 
 // Coder is the coding agent.

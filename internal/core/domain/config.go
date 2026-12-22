@@ -134,6 +134,18 @@ func PresetConfig(name string) (Config, error) {
 	return cfg, nil
 }
 
+// CheckCommands lists the commands of the named checks, in the order of names
+// and then of each check's commands, as the check runner runs them.
+func (c Config) CheckCommands(names []string) []CheckCommand {
+	var cmds []CheckCommand
+	for _, name := range names {
+		for _, command := range c.Checks[name] {
+			cmds = append(cmds, CheckCommand{Check: name, Command: command})
+		}
+	}
+	return cmds
+}
+
 // Validate checks a config before a command uses it.
 func (c Config) Validate() error { return c.validate(true) }
 

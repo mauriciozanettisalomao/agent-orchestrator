@@ -2,29 +2,27 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/mauriciozanettisalomao/agent-orchestrator/git"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/filestore"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/gitcli"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/in"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/store"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/out"
 )
 
 // Init writes config.json from a preset, and the .gitignore entries.
 func Init(root string, opts in.InitOptions) error {
-	ws := Workspace{Root: root}
-	if _, err := os.Stat(ws.ConfigPath()); err == nil {
-		return fmt.Errorf("%s already exists", ws.ConfigPath())
+	return initialize(filestore.NewConfigStore(root), opts)
+}
+
+func initialize(configs out.ConfigStorer, opts in.InitOptions) error {
+	if configs.Exists() {
+		return fmt.Errorf("%s already exists", configs.Path())
 	}
 	if opts.Preset == "" {
 		return fmt.Errorf("a preset is required (one of: %s)", strings.Join(domain.PresetNames(), ", "))
@@ -43,49 +41,19 @@ func Init(root string, opts in.InitOptions) error {
 	if err := validate(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(ws.SpecsDir(), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(toConfigFile(cfg), "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(ws.ConfigPath(), append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return ensureGitignore(filepath.Join(root, ".gitignore"))
-}
-
-func ensureGitignore(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	have := strings.Split(string(data), "\n")
-	var add []string
-	for _, line := range gitignored {
-		if !slices.Contains(have, line) {
-			add = append(add, line)
-		}
-	}
-	if len(add) == 0 {
-		return nil
-	}
-	content := string(data)
-	if content != "" && !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
-	content += "# agent-orchestrator\n" + strings.Join(add, "\n") + "\n"
-	return os.WriteFile(path, []byte(content), 0o644)
+	return configs.Create(cfg)
 }
 
 func Status(root string, w io.Writer) error {
-	ws := Workspace{Root: root}
-	plan, err := loadPlan(ws.PlanPath())
+	return status(filestore.NewPlanStore(root), filestore.NewStateStore(root), w)
+}
+
+func status(plans out.PlanReader, stateStore out.StateStorer, w io.Writer) error {
+	plan, err := plans.Read()
 	if err != nil {
 		return err
 	}
-	states, err := store.Load(ws.StatePath())
+	states, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
@@ -119,13 +87,16 @@ func Status(root string, w io.Writer) error {
 }
 
 func Retry(root, id string) error {
-	ws := Workspace{Root: root}
-	unlock, err := store.Lock(ws.LockPath())
+	return retry(filestore.NewRunLock(root), filestore.NewStateStore(root), id)
+}
+
+func retry(locker out.Locker, stateStore out.StateStorer, id string) error {
+	unlock, err := locker.Lock("retry", []string{id})
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	states, err := store.Load(ws.StatePath())
+	states, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
@@ -136,20 +107,23 @@ func Retry(root, id string) error {
 	if err := st.Retry(time.Now()); err != nil {
 		return err
 	}
-	return store.Save(ws.StatePath(), states)
+	return stateStore.Save(states)
 }
 
 // Reset sends a slice back to pending with nothing left of its earlier work:
 // its worktree and local branch are removed and its pull request forgotten.
 // It does not touch GitHub: close an open pull request there first.
 func Reset(ctx context.Context, root, id string) error {
-	ws := Workspace{Root: root}
-	unlock, err := store.Lock(ws.LockPath())
+	return reset(ctx, filestore.NewRunLock(root), filestore.NewStateStore(root), gitcli.New(root), filestore.NewWorktrees(root), id)
+}
+
+func reset(ctx context.Context, locker out.Locker, stateStore out.StateStorer, repo out.RepoManager, worktrees out.Worktreer, id string) error {
+	unlock, err := locker.Lock("reset", []string{id})
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	states, err := store.Load(ws.StatePath())
+	states, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
@@ -161,8 +135,7 @@ func Reset(ctx context.Context, root, id string) error {
 	if err := st.Reset(time.Now()); err != nil {
 		return err
 	}
-	repo := git.Repo{Dir: root}
-	if err := repo.RemoveWorktree(ctx, ws.WorktreePath(id)); err != nil {
+	if err := repo.RemoveWorktree(ctx, worktrees.Path(id)); err != nil {
 		return fmt.Errorf("remove worktree: %w", err)
 	}
 	if branch != "" {
@@ -170,5 +143,5 @@ func Reset(ctx context.Context, root, id string) error {
 			return fmt.Errorf("delete branch %s: %w", branch, err)
 		}
 	}
-	return store.Save(ws.StatePath(), states)
+	return stateStore.Save(states)
 }
