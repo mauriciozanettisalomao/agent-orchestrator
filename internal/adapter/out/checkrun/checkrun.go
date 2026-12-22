@@ -12,6 +12,7 @@ import (
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/out"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/platform/childenv"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/truncate"
 )
 
 var _ out.CheckRunner = (*Runner)(nil)
@@ -63,17 +64,10 @@ func (r *Runner) Preflight(ctx context.Context, dir string, commands []string) e
 		output, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
-			return fmt.Errorf("environment not ready, nothing was done: preflight %q failed: %w\n%s", command, err, tail(string(output), 2000))
+			return fmt.Errorf("environment not ready, nothing was done: preflight %q failed: %w\n%s", command, err, truncate.Tail(string(output), 2000))
 		}
 	}
 	return nil
-}
-
-func tail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return "…" + s[len(s)-n:]
 }
 
 // Option configures a Runner.

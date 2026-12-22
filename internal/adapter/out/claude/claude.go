@@ -17,6 +17,7 @@ import (
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/out"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/platform/childenv"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/truncate"
 )
 
 var _ out.Coder = (*Claude)(nil)
@@ -155,7 +156,7 @@ func (c *Claude) Code(ctx context.Context, req domain.CodeRequest) (domain.CodeR
 		if ctx.Err() != nil {
 			return res, fmt.Errorf("claude: %w", ctx.Err())
 		}
-		return res, fmt.Errorf("claude exited (%v) without a result: %s", waitErr, tail(stderr.String(), 2000))
+		return res, fmt.Errorf("claude exited (%v) without a result: %s", waitErr, truncate.Tail(stderr.String(), 2000))
 	}
 	res.Text = strings.TrimSpace(final.Result)
 	res.CostUSD = final.TotalCostUSD
@@ -168,7 +169,7 @@ func (c *Claude) Code(ctx context.Context, req domain.CodeRequest) (domain.CodeR
 		return res, &apperrors.UsageLimitError{Message: strings.TrimSpace(final.Result)}
 	}
 	if waitErr != nil || final.IsError {
-		return res, fmt.Errorf("claude finished with %q (exit: %v): %s", final.Subtype, waitErr, tail(final.Result, 2000))
+		return res, fmt.Errorf("claude finished with %q (exit: %v): %s", final.Subtype, waitErr, truncate.Tail(final.Result, 2000))
 	}
 	return res, nil
 }
@@ -203,13 +204,6 @@ func toolDetail(input json.RawMessage) string {
 		}
 	}
 	return ""
-}
-
-func tail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return "…" + s[len(s)-n:]
 }
 
 // Option configures a Claude.

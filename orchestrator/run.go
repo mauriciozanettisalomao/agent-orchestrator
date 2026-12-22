@@ -17,6 +17,7 @@ import (
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/out"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/apperrors"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/pkg/truncate"
 )
 
 type runner struct {
@@ -391,7 +392,7 @@ func (r *runner) agentUntilGreen(ctx context.Context, st *domain.State, spec dom
 			return "", ctx.Err()
 		}
 		log.Warn("checks failed")
-		prompt = fixPrompt(tailString(report.Output, 12000), phase)
+		prompt = fixPrompt(truncate.Tail(report.Output, 12000), phase)
 	}
 }
 
@@ -547,11 +548,4 @@ func (r *runner) readSpec(wt string, spec domain.Spec) (string, error) {
 		return "", fmt.Errorf("spec %s is not on the base branch (commit and push .orchestrator/ first): %w", spec.SpecFile, err)
 	}
 	return doc.Content, nil
-}
-
-func tailString(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return "…" + s[len(s)-n:]
 }

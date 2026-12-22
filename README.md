@@ -129,6 +129,7 @@ The code is moving to a hexagonal layout (see `docs/ui-sdd.md` §3; a full "Layo
 
 - `internal/core/` is the core: `domain` (slices, state machine, plan, config, review feedback; no I/O, no JSON tags), `port/in` (one interface per use case) and `port/out` (what the core needs from files, git, GitHub, the agent and the check commands). It imports only the standard library and `pkg/apperrors`; `internal/archtest` enforces that, and that `go.mod` has no `require` line.
 - `pkg/apperrors` holds the typed errors callers tell apart with `errors.As` (usage limit, lock held, invalid transition, not found, invalid plan). Their texts are the ones the CLI has always printed.
+- `pkg/truncate` shortens long text (`Tail` keeps the end of a command's output for error messages and fix prompts).
 - `internal/adapter/out/` holds the driven adapters, one per technology, each implementing ports of `port/out` (asserted at compile time). They never import each other (`internal/archtest` enforces it):
   - `claude`: runs `claude -p` as the coding agent (stream-json parsing, idle timeout, usage limit).
   - `gitcli`: `git` as a program (worktrees, commits, pushes).
