@@ -155,6 +155,38 @@ func TestRunActiveIsNotIdle(t *testing.T) {
 	}
 }
 
+// A request's AllowedTools replaces the default allowlist for that turn; a
+// nil one keeps the default.
+func TestRunAllowedToolsPerRequest(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args.txt")
+	bin := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\ncat > /dev/null\necho \"$@\" > '" + argsFile + "'\n" +
+		"printf '%s\\n' '" + `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-1"}` + "'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent := New(WithBinary(bin), WithAllowedTools([]string{"Read", "Bash(go test:*)"}))
+	for _, tt := range []struct {
+		tools []string
+		want  string
+	}{
+		{nil, "--allowedTools Read,Bash(go test:*)"},
+		{[]string{"Read", "Write(./.orchestrator/**)"}, "--allowedTools Read,Write(./.orchestrator/**)"},
+	} {
+		if _, err := agent.Code(context.Background(), domain.CodeRequest{Dir: dir, Prompt: "x", AllowedTools: tt.tools}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), tt.want) {
+			t.Errorf("tools %q: args = %q, want %q", tt.tools, data, tt.want)
+		}
+	}
+}
+
 // The agent process gets the environment without the secrets (§9 "Secrets").
 func TestRunFiltersSecretsFromEnv(t *testing.T) {
 	for _, key := range []string{"ORCHESTRATOR_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "SSH_AUTH_SOCK"} {

@@ -28,6 +28,9 @@ type NewPullRequest struct {
 type CodeRequest struct {
 	Dir    string
 	Prompt string
+	// AllowedTools, when not nil, is the tool allowlist of this turn; anything
+	// else is denied. split and run allow different tools.
+	AllowedTools []string
 	// ResumeSession, when set, continues that conversation, so the agent
 	// keeps the context of its earlier attempt.
 	ResumeSession string
