@@ -127,7 +127,8 @@ To get changes, leave a review **from a login in `reviewers`**. A comment-type r
 
 The code is moving to a hexagonal layout (see `docs/ui-sdd.md` §3; a full "Layout" section comes with that work):
 
-- `internal/core/` is the core: `domain` (slices, state machine, plan, config, review feedback; no I/O, no JSON tags), `port/in` (one interface per use case) and `port/out` (what the core needs from files, git, GitHub, the agent and the check commands). It imports only the standard library and `pkg/apperrors`; `internal/archtest` enforces that, and that `go.mod` has no `require` line.
+- `internal/core/` is the core: `domain` (slices, state machine, plan, config, review feedback; no I/O, no JSON tags), `port/in` (one interface per use case), `port/out` (what the core needs from files, git, GitHub, the agent and the check commands) and `service` (the use cases). It imports only the standard library and `pkg/apperrors`; `internal/archtest` enforces that, and that `go.mod` has no `require` line.
+- `internal/core/service` implements the use cases of `port/in`: `Initializer`, `Splitter`, `Runner`, `Retrier` and `Resetter`, plus the prompts. Each takes its ports through `With…` options and starts with a worked example. Its tests run on in-memory fakes of every driven port (`fake_test.go`): no processes, files or network.
 - `pkg/apperrors` holds the typed errors callers tell apart with `errors.As` (usage limit, lock held, invalid transition, not found, invalid plan). Their texts are the ones the CLI has always printed.
 - `pkg/truncate` shortens long text (`Tail` keeps the end of a command's output for error messages and fix prompts).
 - `internal/adapter/out/` holds the driven adapters, one per technology, each implementing ports of `port/out` (asserted at compile time). They never import each other (`internal/archtest` enforces it):
@@ -137,5 +138,4 @@ The code is moving to a hexagonal layout (see `docs/ui-sdd.md` §3; a full "Layo
   - `filestore`: every file under `.orchestrator/` (config, plan, specs, state, run lock, logs, worktree locations) and the design document. The JSON shapes of those files live here.
   - `checkrun`: runs the check and preflight commands.
 - `internal/platform/childenv` is the one list of secret environment variables (GitHub tokens, SSH agent) removed from the agent's and the checks' environment.
-- `orchestrator` holds the use cases (`Init`, `Split`, `Run`, `Status`, `Retry`, `Reset`) and the prompts. Each command builds the adapters it needs and uses them only through the `port/out` interfaces.
-- `cmd/orchestrator` parses the flags and calls the use cases.
+- `cmd/orchestrator` parses the flags, builds the adapters each command needs, passes them to its service and prints the result. `status` lives there too until it moves onto a read model.

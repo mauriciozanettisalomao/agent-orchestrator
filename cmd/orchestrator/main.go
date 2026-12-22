@@ -12,10 +12,16 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/checkrun"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/claude"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/filestore"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/gitcli"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/adapter/out/githubapi"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/domain"
 	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/port/in"
-	"github.com/mauriciozanettisalomao/agent-orchestrator/orchestrator"
+	"github.com/mauriciozanettisalomao/agent-orchestrator/internal/core/service"
 )
 
 const usage = `usage: orchestrator <command> [flags]
@@ -68,7 +74,8 @@ func run(command string, args []string) error {
 
 	switch command {
 	case "init":
-		if err := orchestrator.Init(root, in.InitOptions{
+		initializer := service.NewInitializer(service.WithConfigStorer(filestore.NewConfigStore(root)))
+		if err := initializer.Init(ctx, in.InitOptions{
 			GitHubRepo: *ghRepo,
 			SDD:        *sdd,
 			Reviewers:  splitList(*reviewers),
@@ -81,25 +88,85 @@ func run(command string, args []string) error {
 		}
 		return nil
 	case "split":
-		return orchestrator.Split(ctx, root, *force, os.Stdout, log)
+		// The coder and the design document need the config; the splitter
+		// loads it again under the lock.
+		configs := filestore.NewConfigStore(root)
+		cfg, err := configs.Load()
+		if err != nil {
+			return err
+		}
+		splitter := service.NewSplitter(
+			service.WithRoot(root),
+			service.WithLocker(filestore.NewRunLock(root)),
+			service.WithConfigStorer(configs),
+			service.WithDocumentReader(filestore.NewDocumentStore(root, cfg.SDD)),
+			service.WithPlanReader(filestore.NewPlanStore(root)),
+			service.WithLogStorer(filestore.NewLogStore(root)),
+			service.WithCoder(newCoder(cfg)),
+			service.WithRepoManager(gitcli.New(root)),
+			service.WithLogger(log),
+		)
+		res, err := splitter.Split(ctx, *force)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "%s\n\nDrafted %d slices (cost $%.2f). Review .orchestrator/plan.json and .orchestrator/specs/, then commit and push them to %s before `run`.\n",
+			res.Reply, res.Slices, res.CostUSD, res.BaseBranch)
+		return nil
 	case "run":
 		token := os.Getenv("ORCHESTRATOR_GITHUB_TOKEN")
 		if token == "" {
 			token = os.Getenv("GITHUB_TOKEN")
 		}
-		return orchestrator.Run(ctx, root, token, log)
+		// The coder, the check runner, GitHub and the design document need
+		// the config; the runner loads it again under the lock.
+		configs := filestore.NewConfigStore(root)
+		cfg, err := configs.Load()
+		if err != nil {
+			return err
+		}
+		gh, err := githubapi.New(cfg.GitHubRepo, token)
+		if err != nil {
+			return err
+		}
+		runner := service.NewRunner(
+			service.WithRoot(root),
+			service.WithLocker(filestore.NewRunLock(root)),
+			service.WithConfigStorer(configs),
+			service.WithCheckRunner(checkrun.New(checkrun.WithTimeout(time.Duration(cfg.CheckTimeoutMinutes)*time.Minute))),
+			service.WithPlanReader(filestore.NewPlanStore(root)),
+			service.WithStateStorer(filestore.NewStateStore(root)),
+			service.WithDocumentReader(filestore.NewDocumentStore(root, cfg.SDD)),
+			service.WithLogStorer(filestore.NewLogStore(root)),
+			service.WithWorktreer(filestore.NewWorktrees(root)),
+			service.WithRepoManager(gitcli.New(root)),
+			service.WithPullRequester(gh),
+			service.WithCoder(newCoder(cfg)),
+			service.WithLogger(log),
+		)
+		return runner.Run(ctx)
 	case "status":
-		return orchestrator.Status(root, os.Stdout)
+		return status(filestore.NewPlanStore(root), filestore.NewStateStore(root), os.Stdout)
 	case "retry":
 		if len(positional) != 1 {
 			return fmt.Errorf("retry takes one slice id, got %d: %q", len(positional), positional)
 		}
-		return orchestrator.Retry(root, positional[0])
+		retrier := service.NewRetrier(
+			service.WithLocker(filestore.NewRunLock(root)),
+			service.WithStateStorer(filestore.NewStateStore(root)),
+		)
+		return retrier.Retry(ctx, positional[0])
 	case "reset":
 		if len(positional) != 1 {
 			return fmt.Errorf("reset takes one slice id, got %d: %q", len(positional), positional)
 		}
-		return orchestrator.Reset(ctx, root, positional[0])
+		resetter := service.NewResetter(
+			service.WithLocker(filestore.NewRunLock(root)),
+			service.WithStateStorer(filestore.NewStateStore(root)),
+			service.WithWorktreer(filestore.NewWorktrees(root)),
+			service.WithRepoManager(gitcli.New(root)),
+		)
+		return resetter.Reset(ctx, positional[0])
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", command)
@@ -121,6 +188,18 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		positional = append(positional, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+}
+
+// newCoder builds the coding agent from the config. The services set the
+// allowed tools on each request: split and run allow different ones.
+func newCoder(cfg domain.Config) *claude.Claude {
+	return claude.New(
+		claude.WithBinary(cfg.Agent.Binary),
+		claude.WithModel(cfg.Agent.Model),
+		claude.WithMaxBudgetUSD(cfg.Agent.MaxBudgetUSD),
+		claude.WithTimeout(time.Duration(cfg.Agent.TimeoutMinutes)*time.Minute),
+		claude.WithIdleTimeout(time.Duration(cfg.Agent.IdleTimeoutMinutes)*time.Minute),
+	)
 }
 
 func splitList(s string) []string {

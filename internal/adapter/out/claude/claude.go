@@ -75,8 +75,12 @@ func (c *Claude) Code(ctx context.Context, req domain.CodeRequest) (domain.CodeR
 	}
 	// dontAsk: any tool not in the allowlist is denied instead of prompting.
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk"}
-	if len(c.allowedTools) > 0 {
-		args = append(args, "--allowedTools", strings.Join(c.allowedTools, ","))
+	tools := c.allowedTools
+	if req.AllowedTools != nil {
+		tools = req.AllowedTools
+	}
+	if len(tools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(tools, ","))
 	}
 	if c.model != "" {
 		args = append(args, "--model", c.model)
@@ -215,7 +219,8 @@ func WithBinary(binary string) Option { return func(c *Claude) { c.binary = bina
 // WithModel sets --model; empty leaves claude's default.
 func WithModel(model string) Option { return func(c *Claude) { c.model = model } }
 
-// WithAllowedTools sets the tool allowlist; anything else is denied.
+// WithAllowedTools sets the default tool allowlist; anything else is denied.
+// A request's own AllowedTools, when not nil, replaces it for that turn.
 func WithAllowedTools(tools []string) Option {
 	return func(c *Claude) { c.allowedTools = tools }
 }
